@@ -1,4 +1,4 @@
-name: sheng public macOS (encrypted downloads)
+name: sheng public macOS (encrypted downloads, auto-login)
 
 # Builds persistent multiboot artifacts for Xiaomi Pad 6S Pro (sheng):
 #   1. esp-bundle: /EFI/UniXNU/ tree (kernel, ADT, GPU addon, data.dbr, unixnu.toml
@@ -60,7 +60,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: multiboot-${{ github.ref }}-${{ inputs.os }}-${{ inputs.page_size }}-${{ inputs.ram }}
+  group: multiboot-autologin-${{ github.ref }}-${{ inputs.os }}-${{ inputs.page_size }}-${{ inputs.ram }}
   cancel-in-progress: true
 
 jobs:
@@ -219,7 +219,7 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: installation-seed.7z
-          key: sheng-12gb-encrypted-seed-v2-26C5035r-210g
+          key: sheng-12gb-encrypted-seed-v3-autologin-26C5035r-210g
 
       - name: Validate platform ID and recover original seed
         env:
@@ -354,7 +354,7 @@ jobs:
         if: steps.data-cache.outputs.cache-hit != 'true'
         with:
           path: installation-seed.7z
-          key: sheng-12gb-encrypted-seed-v2-26C5035r-210g
+          key: sheng-12gb-encrypted-seed-v3-autologin-26C5035r-210g
 
       - name: Encrypted installation seed
         uses: actions/upload-artifact@v4
