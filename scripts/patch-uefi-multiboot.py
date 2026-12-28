@@ -367,6 +367,10 @@ def patch_sheng_ufs(device: Path, part_label: str) -> None:
     )
     old_tail = '  if (!found || layout->userdataLast < layout->userdataFirst) {'
     new_tail = (
+        '  if (!foundDual) {\n'
+        '    *why = "missing dedicated macOS partition";\n'
+        '    return false;\n'
+        '  }\n'
         '  if (foundDual) {\n'
         '    layout->userdataFirst = dualFirst;\n'
         '    layout->userdataLast = dualLast;\n'

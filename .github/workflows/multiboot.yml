@@ -1,4 +1,4 @@
-name: multiboot (HyperOS + macOS + ESP)
+name: sheng public macOS (encrypted downloads)
 
 # Builds persistent multiboot artifacts for Xiaomi Pad 6S Pro (sheng):
 #   1. esp-bundle: /EFI/UniXNU/ tree (kernel, ADT, GPU addon, data.dbr, unixnu.toml
@@ -8,7 +8,7 @@ name: multiboot (HyperOS + macOS + ESP)
 #      and SPMI SDAM HyperOS/Fastboot actions), selector.bin (bare-metal AArch64 selector),
 #      pack-multiboot.py (wraps stock HyperOS boot.img -> persistent boot_a.img < 96 MiB),
 #      plus boot-<ram>gb.img for temporary fastboot boot testing.
-#   3. Optional root-storage (userdata-root.img.zst) when build_root_storage=true.
+#   3. Optional root-storage.7z (userdata-root.img and its JSON report) when build_root_storage=true.
 
 on:
   workflow_dispatch:
@@ -17,50 +17,44 @@ on:
         description: "GitHub macOS runner (macos-15 has much shorter queue than macos-26)"
         type: choice
         options: ["macos-15", "macos-26"]
-        default: "macos-15"
+        default: "macos-26"
       os:
-        description: "OS profile of the images"
+        description: "OS profile"
         type: choice
-        options: ["macos", "27"]
+        options: ["macos"]
         default: "macos"
       page_size:
-        description: "CPU page size (16k/4k hybrid default; 4k optional)"
+        description: "CPU page size"
         type: choice
-        options: ["16k", "4k"]
+        options: ["16k"]
         default: "16k"
       ram:
-        description: "UEFI RAM memory-map target"
+        description: "UEFI memory map"
         type: choice
-        options: ["8gb", "12gb", "16gb"]
-        default: "8gb"
+        options: ["12gb"]
+        default: "12gb"
       macos_part_label:
-        description: "GPT partition label holding macOS root + Data (e.g. unixnu or macos)"
-        type: string
-        default: "unixnu"
+        description: "Dedicated macOS GPT label"
+        type: choice
+        options: ["macos"]
+        default: "macos"
       data_size_gib:
-        description: "Data partition size in GiB (safe rule: macos_part_gib - 18, e.g. 200 for 224 GiB)"
-        type: string
-        default: "200"
+        description: "Persistent Data GiB inside the 240 GiB macos partition"
+        type: choice
+        options: ["210"]
+        default: "210"
       menu_timeout:
-        description: "UEFI boot menu timeout in seconds"
+        description: "Menu timeout in seconds"
         type: string
         default: "8"
       build_root_storage:
-        description: "Also build userdata-root.img.zst root image (macOS only)"
+        description: "Also build the root image for a first install"
         type: boolean
         default: false
-      unixnu_ref:
-        description: "UniXNU core ref (empty: match this branch if it exists on UniXNU/UniXNU, else main)"
-        type: string
-        default: ""
       init_data:
-        description: "Create a NEW installation seed if no saved seed exists"
+        description: "First install only. Leave off for an existing installation"
         type: boolean
-        default: true
-      unique_chip_id:
-        description: "Optional 8-hex-digit platform seed (empty: secret UNIXNU_UNIQUE_CHIP_ID, else default 00000001)"
-        type: string
-        default: ""
+        default: false
 
 permissions:
   contents: read
@@ -79,7 +73,7 @@ jobs:
       - name: resolve refs and validate inputs
         id: refs
         env:
-          INPUT_UNIXNU_REF: ${{ inputs.unixnu_ref }}
+          ARTIFACT_PASSWORD: ${{ secrets.ARTIFACT_PASSWORD }}
           INPUT_DATA_GIB: ${{ inputs.data_size_gib }}
           INPUT_MENU_TIMEOUT: ${{ inputs.menu_timeout }}
           INPUT_PART_LABEL: ${{ inputs.macos_part_label }}
@@ -88,19 +82,14 @@ jobs:
           OS_INPUT: ${{ inputs.os }}
           PAGE_INPUT: ${{ inputs.page_size }}
         run: |
-          resolve_ref() {
-            local repo="$1"
-            local override="$2"
-            if [ -n "$override" ]; then
-              echo "$override"
-              return
-            fi
-            if [ -n "$BRANCH_NAME" ] && git ls-remote --exit-code --heads "https://github.com/$repo.git" "$BRANCH_NAME" >/dev/null 2>&1; then
-              echo "$BRANCH_NAME"
-            else
-              echo "main"
-            fi
-          }
+          if [[ -z "$ARTIFACT_PASSWORD" ]]; then
+            echo "Set ARTIFACT_PASSWORD in repository secrets." >&2
+            exit 1
+          fi
+          if [ "$INPUT_PART_LABEL" != macos ] || [ "$INPUT_DATA_GIB" != 210 ] || [ "$OS_INPUT" != macos ]; then
+            echo "Unexpected partition, size or profile" >&2
+            exit 1
+          fi
           if [ "$INPUT_ROOT_STORAGE" = "true" ] && [ "$OS_INPUT" != "macos" ]; then
             echo "build_root_storage is only supported when os=macos" >&2
             exit 1
@@ -117,8 +106,8 @@ jobs:
             echo "macos_part_label must be alphanumeric/underscore/hyphen, got '$INPUT_PART_LABEL'" >&2
             exit 1
           fi
-          UNIXNU_REF=$(resolve_ref "UniXNU/UniXNU" "$INPUT_UNIXNU_REF")
-          NATIVEMETAL_REF=$(resolve_ref "UniXNU/NativeMetal" "")
+          UNIXNU_REF=e839161d2405ef2fcb4bea26ba72e6203aabc1bf
+          NATIVEMETAL_REF=6e484f522ef620d1fa93a58a32f3f27ea054b43e
           case "$OS_INPUT" in
             macos)
               OS_DIR="macos-27.3-26C5035r"
@@ -221,55 +210,86 @@ jobs:
           rustup toolchain install "$RUST_CHANNEL" --profile minimal --component rust-src
           rustup default "$RUST_CHANNEL"
 
-      - name: platform seed
-        id: seed-key
-        env:
-          INPUT_SEED: ${{ inputs.unique_chip_id }}
-          SECRET_SEED: ${{ secrets.UNIXNU_UNIQUE_CHIP_ID }}
+      - name: Prepare encrypted installation backup
         run: |
-          SEED="${INPUT_SEED:-${SECRET_SEED:-00000001}}"
-          if ! [[ "$SEED" =~ ^[0-9a-fA-F]{8}$ ]]; then
-            echo "unique_chip_id / UNIXNU_UNIQUE_CHIP_ID must be 8 hex digits, got '$SEED'" >&2
+          command -v 7zz >/dev/null || brew install sevenzip
+
+      - name: Restore encrypted seed only
+        id: data-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: installation-seed.7z
+          key: sheng-12gb-encrypted-seed-v2-26C5035r-210g
+
+      - name: Validate platform ID and recover original seed
+        env:
+          ARTIFACT_PASSWORD: ${{ secrets.ARTIFACT_PASSWORD }}
+          BUILD_ROOT: ${{ inputs.build_root_storage }}
+          PLATFORM_ID: ${{ secrets.UNIXNU_UNIQUE_CHIP_ID }}
+          INIT_DATA: ${{ inputs.init_data }}
+          WORK_DIR: ${{ steps.refs.outputs.work_dir }}
+        run: |
+          [[ "$PLATFORM_ID" =~ ^[0-9a-fA-F]{8}$ ]] || { echo "Set an 8-hex platform ID"; exit 1; }
+          if [ -f installation-seed.7z ]; then
+            [ "${{ steps.data-cache.outputs.cache-hit }}" = true ] || { echo "Unexpected partial cache match"; exit 1; }
+            mkdir -p "$WORK_DIR/runtime"
+            7zz x -p"$ARTIFACT_PASSWORD" -orestored installation-seed.7z >/dev/null
+            test -s restored/data.dbr
+            test -s restored/inputs.json
+            cp restored/data.dbr restored/inputs.json "$WORK_DIR/runtime/"
+            cp -R restored/root-assets .
+            for vol in OS SystemOS App; do
+              test -s "root-assets/tables/$vol.bin"
+              for f in manifest.header.bin trusted-key.bin verification.json; do
+                test -s "root-assets/policies/$vol/$f"
+              done
+            done
+            cp -R root-assets/policies "$WORK_DIR/policies"
+            cp -R root-assets/policies/. device/scripts/policies/macos-27.3-26C5035r/
+          elif [ "$INIT_DATA" != true ] || [ "$BUILD_ROOT" != true ]; then
+            echo "No encrypted installation backup. Only a first install may enable both init_data and build_root_storage." >&2
             exit 1
           fi
-          python3 - "$SEED" <<'PY'
-          import hashlib, os, sys
-          seed = sys.argv[1].lower()
-          with open(os.environ['GITHUB_OUTPUT'], 'a') as out:
-              out.write('seed=' + seed + '\n')
-              out.write('key=data-seed-v3-' + hashlib.sha256(seed.encode()).hexdigest()[:16] + '\n')
-          PY
 
-      - uses: actions/cache@v4
-        if: inputs.os == '27'
-        with:
-          path: UniXNU/.cache/apple-auth-deps
-          key: apple-auth-deps-v0.1.3-mbedtls-3.6.2-${{ hashFiles('UniXNU/scripts/apple-auth-compat/anisetted/apple-auth-store-v1-md.patch') }}-${{ inputs.os }}
-
-      - uses: actions/cache/restore@v4
-        id: data-cache
-        with:
-          path: |
-            ${{ steps.refs.outputs.work_dir }}/runtime/data.dbr
-            ${{ steps.refs.outputs.work_dir }}/runtime/inputs.json
-          key: ${{ steps.seed-key.outputs.key }}-${{ inputs.os }}-${{ inputs.page_size }}-multiboot-${{ inputs.data_size_gib }}g
+      - name: Prepare first-install Data and matching root verification tables
+        if: steps.data-cache.outputs.cache-hit != 'true'
+        working-directory: UniXNU
+        env:
+          UNIXNU_ROOT: ${{ github.workspace }}/UniXNU
+          UNIXNU_LAB_PASSWORD: ${{ secrets.UNIXNU_LAB_PASSWORD }}
+          WORK_DIR: ${{ steps.refs.outputs.work_dir }}
+        run: |
+          : "${UNIXNU_LAB_PASSWORD:?Set UNIXNU_LAB_PASSWORD}"
+          df -h "$GITHUB_WORKSPACE"
+          ./unixnu defconfig sheng_macos_defconfig -D ../device --os macos-27
+          ./unixnu fetch --os macos-27
+          python3 ../device/scripts/prepare-macos-install.py >"$RUNNER_TEMP/prep.log" 2>&1 || {
+            echo "Root policy preparation failed. Detailed logs withheld from public output." >&2
+            exit 1
+          }
+          work="$GITHUB_WORKSPACE/$WORK_DIR"
+          test -s "$work/runtime/data.dbr"
+          mkdir -p ../root-assets/tables
+          for vol in OS SystemOS App; do
+            mkdir -p "../root-assets/policies/$vol"
+            for f in manifest.header.bin trusted-key.bin verification.json; do
+              cp "$work/policies/$vol/$f" "../root-assets/policies/$vol/"
+            done
+            cp "$work/tree/build/verified-root-$vol/hashes.bin" "../root-assets/tables/$vol.bin"
+          done
 
       - name: package payload and UEFI
         working-directory: device
         env:
-          UNIXNU_UNIQUE_CHIP_ID: ${{ steps.seed-key.outputs.seed }}
+          UNIXNU_UNIQUE_CHIP_ID: ${{ secrets.UNIXNU_UNIQUE_CHIP_ID }}
           UNIXNU_LAB_PASSWORD: ${{ secrets.UNIXNU_LAB_PASSWORD }}
           UNIXNU_DATA_GIB: ${{ inputs.data_size_gib }}
           GITHUB_TOKEN: ${{ github.token }}
-          INIT_DATA: ${{ inputs.init_data }}
           OS_PROFILE: ${{ inputs.os }}
           PAGE_SIZE: ${{ inputs.page_size }}
           RAM_TARGET: ${{ inputs.ram }}
         run: |
-          if [ -z "$UNIXNU_LAB_PASSWORD" ]; then
-            export UNIXNU_LAB_PASSWORD="password"
-            echo "::warning::UNIXNU_LAB_PASSWORD is not set; using public default password 'password' for user 'unixnu'. Change it after first login!"
-          fi
+          : "${UNIXNU_LAB_PASSWORD:?Set UNIXNU_LAB_PASSWORD}"
           args=(
             --os "$OS_PROFILE"
             --page-size "$PAGE_SIZE"
@@ -278,10 +298,72 @@ jobs:
             --unixnu ../UniXNU
             --uefi ../uefi-sheng
           )
-          if [ "$INIT_DATA" = true ]; then
-            args+=(--init-data)
-          fi
-          scripts/package.sh "${args[@]}"
+          scripts/package.sh "${args[@]}" >"$RUNNER_TEMP/package.log" 2>&1 || {
+            echo "Packaging failed. Build logs withheld from public output." >&2
+            exit 1
+          }
+
+      - name: verify original Data seed and collect private recovery files
+        env:
+          WORK_DIR: ${{ steps.refs.outputs.work_dir }}
+        run: |
+          python3 - <<'PY'
+          import hashlib, json, os, pathlib, shutil
+          work = pathlib.Path(os.environ['WORK_DIR'])
+          seed = work / 'runtime/data.dbr'
+          meta = work / 'runtime/inputs.json'
+          manifest = work / 'package.manifest.json'
+          data = json.loads(meta.read_text())
+          pkg = json.loads(manifest.read_text())
+          sha = hashlib.sha256(seed.read_bytes()).hexdigest()
+          if sha != data['inputs']['data_ramdisk']['sha256'] or sha != pkg['runtime']['inputs']['data_ramdisk']:
+              raise SystemExit('Seed hash mismatch')
+          if not data['data_volume_uuid'] or data['data_volume_uuid'] != pkg['runtime']['data_volume_uuid']:
+              raise SystemExit('Data UUID mismatch')
+          assets = pathlib.Path('root-assets')
+          for vol in ('OS', 'SystemOS', 'App'):
+              policy = assets / 'policies' / vol
+              report = json.loads((policy / 'verification.json').read_text())
+              if (assets / 'tables' / (vol + '.bin')).stat().st_size != report['blocks_verified'] * 32:
+                  raise SystemExit('Bad root table size: ' + vol)
+              for filename in ('manifest.header.bin', 'trusted-key.bin'):
+                  actual = work / 'tree/build/verified-root-26C5035r' / vol / filename
+                  if not actual.exists():
+                      actual = pathlib.Path('device/scripts/policies/macos-27.3-26C5035r') / vol / filename
+                  if actual.read_bytes() != (policy / filename).read_bytes():
+                      raise SystemExit('Mismatched root policy: ' + vol)
+          dst = pathlib.Path('private-seed')
+          dst.mkdir()
+          shutil.copytree(assets, dst / 'root-assets')
+          for src in (seed, meta, manifest):
+              shutil.copyfile(src, dst / src.name)
+          PY
+          for dir in device UniXNU NativeMetal uefi-sheng; do
+            echo "$dir $(git -C "$dir" rev-parse HEAD)"
+          done > private-seed/revisions.txt
+
+      - name: Encrypt and test installation backup
+        env:
+          ARTIFACT_PASSWORD: ${{ secrets.ARTIFACT_PASSWORD }}
+        run: |
+          (cd private-seed && 7zz a -t7z -mhe=on -p"$ARTIFACT_PASSWORD" -bsp0 -mx=1 ../new-seed.7z data.dbr inputs.json package.manifest.json revisions.txt root-assets)
+          7zz t -p"$ARTIFACT_PASSWORD" new-seed.7z >/dev/null
+          mv -f new-seed.7z installation-seed.7z
+
+      - uses: actions/cache/save@v4
+        if: steps.data-cache.outputs.cache-hit != 'true'
+        with:
+          path: installation-seed.7z
+          key: sheng-12gb-encrypted-seed-v2-26C5035r-210g
+
+      - name: Encrypted installation seed
+        uses: actions/upload-artifact@v4
+        with:
+          name: installation-seed-macos-16k-12gb
+          path: installation-seed.7z
+          compression-level: 0
+          retention-days: 1
+          if-no-files-found: error
 
       - name: build selector, BootShim+FD, and stage ESP bundle
         env:
@@ -339,14 +421,13 @@ jobs:
           type = "action"
           action = "fastboot"
 
-          # Optional Linux entry (copy Image and DTB to /EFI/Debian/ on the ESP partition):
-          # [[entry]]
-          # id = "linux"
-          # title = "Debian Linux"
-          # type = "linux"
-          # path = "/EFI/Debian/Image"
-          # dtb = "/EFI/Debian/sm8550-xiaomi-sheng.dtb"
-          # args = "root=PARTLABEL=linux quiet splash"
+          [[entry]]
+          id = "debian"
+          title = "Debian 13"
+          type = "linux"
+          path = "/EFI/Debian/Image"
+          dtb = "/EFI/Debian/sm8550-xiaomi-sheng.dtb"
+          args = "root=PARTLABEL=debian rootwait"
 
           # Optional Windows 11 ARM64 entry (requires WOA SM8550 ACPI + drivers on ESP/win):
           # [[entry]]
@@ -361,33 +442,14 @@ jobs:
           print("Updated ESP unixnu.toml with HyperOS and Fastboot actions")
           PY
 
-      - name: build root storage
-        if: inputs.build_root_storage && inputs.os == 'macos'
-        working-directory: UniXNU
+      - name: Encrypt boot files
         env:
-          WORK_DIR: ${{ steps.refs.outputs.work_dir }}
+          ARTIFACT_PASSWORD: ${{ secrets.ARTIFACT_PASSWORD }}
         run: |
-          python3 - <<'PY'
-          import subprocess, sys
-          sys.path.insert(0, 'scripts')
-          from unixnu.cli import parser
-          from unixnu.config import Context
-          ctx = Context(parser().parse_args(['build', 'userdata', '-D', '../device', '--os', 'macos-27']))
-          objects = []
-          for window in ctx.board['userdata']['windows']:
-              name = window['name']
-              objects += ['--object', f'{name}.vroot={ctx.tree}/build/verified-root-{name}/hashes.bin']
-          subprocess.run(['./unixnu', 'build', 'userdata', '--os', 'macos-27', *objects], check=True)
-          PY
-          zstd -T0 -3 --sparse "../$WORK_DIR/userdata/userdata-root.img" -o "../$WORK_DIR/userdata/userdata-root.img.zst"
-
-      - uses: actions/cache/save@v4
-        if: always() && steps.data-cache.outputs.cache-hit != 'true' && hashFiles(format('{0}/runtime/data.dbr', steps.refs.outputs.work_dir)) != ''
-        with:
-          path: |
-            ${{ steps.refs.outputs.work_dir }}/runtime/data.dbr
-            ${{ steps.refs.outputs.work_dir }}/runtime/inputs.json
-          key: ${{ steps.seed-key.outputs.key }}-${{ inputs.os }}-${{ inputs.page_size }}-multiboot-${{ inputs.data_size_gib }}g
+          for dir in multiboot-uefi esp-bundle; do
+            (cd "$dir" && 7zz a -t7z -mhe=on -p"$ARTIFACT_PASSWORD" -bsp0 -mx=1 "../$dir.7z" .)
+            7zz t -p"$ARTIFACT_PASSWORD" "$dir.7z" >/dev/null
+          done
 
       - name: multiboot UEFI and selector
         uses: actions/upload-artifact@v4
@@ -395,7 +457,7 @@ jobs:
           name: multiboot-uefi-${{ inputs.os }}-${{ inputs.page_size }}-${{ inputs.ram }}
           retention-days: 1
           if-no-files-found: error
-          path: multiboot-uefi/
+          path: multiboot-uefi.7z
 
       - name: ESP bundle
         uses: actions/upload-artifact@v4
@@ -403,7 +465,37 @@ jobs:
           name: esp-bundle-${{ inputs.os }}-${{ inputs.page_size }}-${{ inputs.ram }}
           retention-days: 1
           if-no-files-found: error
-          path: esp-bundle/
+          path: esp-bundle.7z
+
+      - name: build root storage
+        if: inputs.build_root_storage && inputs.os == 'macos'
+        working-directory: UniXNU
+        env:
+          WORK_DIR: ${{ steps.refs.outputs.work_dir }}
+        run: |
+          python3 - <<'PY'
+          import os, subprocess, sys
+          sys.path.insert(0, 'scripts')
+          from unixnu.cli import parser
+          from unixnu.config import Context
+          ctx = Context(parser().parse_args(['build', 'userdata', '-D', '../device', '--os', 'macos-27']))
+          workspace = os.environ['GITHUB_WORKSPACE']
+          objects = []
+          for window in ctx.board['userdata']['windows']:
+              name = window['name']
+              objects += ['--object', f'{name}.vroot={workspace}/root-assets/tables/{name}.bin']
+          subprocess.run(['./unixnu', 'build', 'userdata', '-D', '../device', '--os', 'macos-27', *objects], check=True)
+          PY
+      - name: Compress and encrypt root image
+        if: inputs.build_root_storage && inputs.os == 'macos'
+        env:
+          ARTIFACT_PASSWORD: ${{ secrets.ARTIFACT_PASSWORD }}
+          WORK_DIR: ${{ steps.refs.outputs.work_dir }}
+        run: |
+          cd "$WORK_DIR/userdata"
+          test -s userdata-root.img && test -s userdata-root.json || exit 1
+          7zz a -t7z -mhe=on -p"$ARTIFACT_PASSWORD" -bsp0 -mx=1 "$GITHUB_WORKSPACE/root-storage.7z" userdata-root.img userdata-root.json
+          7zz t -p"$ARTIFACT_PASSWORD" "$GITHUB_WORKSPACE/root-storage.7z" >/dev/null
 
       - name: root storage
         if: inputs.build_root_storage && inputs.os == 'macos'
@@ -413,6 +505,4 @@ jobs:
           compression-level: 0
           retention-days: 1
           if-no-files-found: error
-          path: |
-            ${{ steps.refs.outputs.work_dir }}/userdata/userdata-root.img.zst
-            ${{ steps.refs.outputs.work_dir }}/userdata/userdata-root.json
+          path: root-storage.7z
