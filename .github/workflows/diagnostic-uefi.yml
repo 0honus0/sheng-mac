@@ -7,6 +7,10 @@ on:
         description: Firmware build host
         options: [ubuntu-24.04, macos-15]
         default: ubuntu-24.04
+      unsigned_linux_test:
+        type: boolean
+        description: Disable UEFI Secure Boot for a temporary unsigned Linux test
+        default: false
 permissions:
   contents: read
 
@@ -16,7 +20,7 @@ jobs:
     timeout-minutes: 60
     env:
       HOMEBREW_NO_AUTO_UPDATE: 1
-      UNIXNU_FIRMWARE_DEFINES: SHENG_RAM_GB=12
+      UNIXNU_FIRMWARE_DEFINES: SHENG_RAM_GB=12,ENABLE_SECUREBOOT=${{ inputs.unsigned_linux_test && '0' || '1' }},SHENG_BOOT_GUARD=1
       SHENG_RAM_GB: 12
     steps:
       - uses: actions/checkout@v4
@@ -83,6 +87,7 @@ jobs:
           GITHUB_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
+          echo "Diagnostic firmware settings $UNIXNU_FIRMWARE_DEFINES"
           ./unixnu defconfig sheng_macos_defconfig -D ../device --os macos-27
           ./unixnu build firmware -D ../device --os macos-27 --uefi ../uefi-sheng
       - name: Assemble and verify the diagnostic payload
