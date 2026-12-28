@@ -1,11 +1,18 @@
 name: sheng 12 GB UEFI diagnostics
-on: workflow_dispatch
+on:
+  workflow_dispatch:
+    inputs:
+      runner:
+        type: choice
+        description: Firmware build host
+        options: [ubuntu-24.04, macos-15]
+        default: ubuntu-24.04
 permissions:
   contents: read
 
 jobs:
   firmware:
-    runs-on: macos-15
+    runs-on: ${{ inputs.runner }}
     timeout-minutes: 60
     env:
       HOMEBREW_NO_AUTO_UPDATE: 1
@@ -30,7 +37,8 @@ jobs:
           ref: f8cd5789f33614fabee0901fbb512b050efbaa58
           path: uefi-sheng
           persist-credentials: false
-      - name: Prepare toolchain and diagnostic sources
+      - name: Prepare macOS toolchain
+        if: runner.os == 'macOS'
         run: |
           set -euo pipefail
           brew install dtc llvm lld ninja bison openssl@3
@@ -44,6 +52,29 @@ jobs:
           done
           echo "CLANG_BIN=$PWD/toolchain/" >> "$GITHUB_ENV"
           echo "$(brew --prefix bison)/bin" >> "$GITHUB_PATH"
+      - name: Prepare Linux toolchain
+        if: runner.os == 'Linux'
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends build-essential uuid-dev libssl-dev zlib1g-dev \
+            llvm-18 clang-18 lld-18 bison flex nasm python3-setuptools device-tree-compiler acpica-tools 7zip
+          if ! command -v 7zz >/dev/null; then
+            ln -s "$(command -v 7z)" "$RUNNER_TEMP/7zz"
+            echo "$RUNNER_TEMP" >> "$GITHUB_PATH"
+          fi
+          ln -s /usr/lib/llvm-18/bin toolchain
+          echo "CLANG_BIN=$PWD/toolchain/" >> "$GITHUB_ENV"
+          curl -fsSL --retry 3 https://github.com/LongSoft/UEFITool/releases/download/A76/UEFIExtract_NE_A76_x64_linux.zip -o tool.zip
+          echo "1bee0a3556d47288a0cfbfb8f08ca791a35826686cf8fb998b5f2cefdc860619  tool.zip" | sha256sum -c -
+          unzip -q tool.zip -d extract
+          bin=$(find extract -type f -iname 'uefiextract' -print -quit)
+          for dir in UniXNU UniXNU/out/sheng/macos-27.3-26C5035r/sheng_macos/tree; do
+            install -Dm755 "$bin" "$dir/build/tools/uefiextract/uefiextract"
+          done
+      - name: Apply the diagnostic patch
+        run: |
+          set -euo pipefail
           python3 device/scripts/patch-uefi-multiboot.py --unixnu UniXNU --uefi uefi-sheng --device device --macos-part macos
           grep -F 'Linux %s: %r [SecureBoot=%s]' UniXNU/package/UniXNUPkg/Library/UniXNULib/Main.c
       - name: Build firmware only
@@ -58,7 +89,8 @@ jobs:
         run: |
           set -euo pipefail
           fd=$(find uefi-sheng/Build/shengPkg -name SILICIUM_UEFI.fd -print -quit)
-          test -s "$fd" && test "$(stat -f %z "$fd")" -eq 3145728
+          test -s "$fd"
+          test "$(wc -c < "$fd")" -eq 3145728
           find uefi-sheng/Build/shengPkg -name 'Main.obj' -path '*UniXNULib*' -print
           python3 - <<'PY'
           from pathlib import Path
