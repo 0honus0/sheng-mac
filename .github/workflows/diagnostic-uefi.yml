@@ -10,7 +10,7 @@ on:
       unsigned_linux:
         type: boolean
         description: Disable UEFI Secure Boot for unsigned Linux
-        default: false
+        default: true
       diagnostics:
         type: boolean
         description: Show the failed Linux boot stage and SecureBoot state

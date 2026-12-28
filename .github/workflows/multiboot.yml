@@ -307,6 +307,8 @@ jobs:
       - name: package payload and UEFI
         working-directory: device
         env:
+          # The Debian EFI stub on this tablet is unsigned.
+          UNIXNU_FIRMWARE_DEFINES: ENABLE_SECUREBOOT=0,SHENG_BOOT_GUARD=1
           UNIXNU_UNIQUE_CHIP_ID: ${{ secrets.UNIXNU_UNIQUE_CHIP_ID }}
           UNIXNU_LAB_PASSWORD: ${{ secrets.UNIXNU_LAB_PASSWORD }}
           UNIXNU_DATA_GIB: ${{ inputs.data_size_gib }}
