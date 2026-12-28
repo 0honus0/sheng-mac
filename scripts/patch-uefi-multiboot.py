@@ -306,6 +306,55 @@ def patch_unixnu_lib(unixnu: Path) -> None:
     )
 
     boot_c = unilib / "Boot.c"
+    # Surface the failing UEFI operation without changing the status or authentication path.
+    replace_once(
+        boot_c,
+        '#include "Internal.h"\n',
+        '#include "Internal.h"\n#include <Guid/GlobalVariable.h>\n'
+        'CONST CHAR16 *gShengBootStage = L"entry";\n'
+        'UINTN gShengSecureBootState = 2;\n',
+        "Boot.c diagnostic fields",
+    )
+    marker = "  Status = UniXNUPrepareDeviceTree (Config, Entry, &Fdt, &FdtSize);"
+    replace_once(
+        boot_c, marker,
+        '''  if (Entry->Type == UniXNUEntryLinux) {
+    EFI_GUID  Global = EFI_GLOBAL_VARIABLE;
+    UINT8     State = 0;
+    UINTN     Size = sizeof (State);
+    gShengSecureBootState = 2;
+    if (!EFI_ERROR (gRT->GetVariable (L"SecureBoot", &Global, NULL, &Size, &State)) &&
+        (Size == sizeof (State)) && (State <= 1)) {
+      gShengSecureBootState = State;
+    }
+  }
+  gShengBootStage = L"DTB";
+''' + marker, "Boot.c read-only SecureBoot diagnostic",
+    )
+    for stage, marker in (
+        ("initrd", "    Status = UniXNUReadFile (Entry->Volume, Entry->Initrd, &Initrd, &InitrdSize);"),
+        ("path", "  Path = UniXNUResolveImagePath (Entry->Volume, Entry->Path);"),
+        ("LoadImage", "  Status = gBS->LoadImage (FALSE, ImageHandle, Path, NULL, 0, &Image);"),
+        ("StartImage", "  Status       = gBS->StartImage (Image, &ExitDataSize, &ExitData);"),
+    ):
+        indent = marker[:len(marker)-len(marker.lstrip())]
+        replace_once(boot_c, marker, f'{indent}gShengBootStage = L"{stage}";\n' + marker, "Boot.c " + stage)
+    main_c = unilib / "Main.c"
+    replace_once(
+        main_c, '#include "Internal.h"\n',
+        '#include "Internal.h"\nextern CONST CHAR16 *gShengBootStage;\n'
+        'extern UINTN gShengSecureBootState;\n', "Main.c diagnostic fields",
+    )
+    notice = """    UnicodeSPrint (Ui.Notice, sizeof (Ui.Notice), L"'%s' returned: %r", Entry->Title, Status);"""
+    replace_once(
+        main_c, notice,
+        '''    if (Entry->Type == UniXNUEntryLinux) {
+      UnicodeSPrint (Ui.Notice, sizeof (Ui.Notice), L"Linux %s: %r [SecureBoot=%s]",
+        gShengBootStage, Status, gShengSecureBootState == 2 ? L"?" :
+        (gShengSecureBootState == 1 ? L"1" : L"0"));
+    } else {
+  ''' + notice + '\n    }', "Main.c report Linux boot stage",
+    )
     replace_once(
         boot_c,
         '#include <Protocol/UniXNULoader.h>\n',

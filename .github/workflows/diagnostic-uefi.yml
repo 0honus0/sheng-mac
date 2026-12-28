@@ -1,0 +1,89 @@
+name: sheng 12 GB UEFI diagnostics
+on: workflow_dispatch
+permissions:
+  contents: read
+
+jobs:
+  firmware:
+    runs-on: macos-15
+    timeout-minutes: 60
+    env:
+      HOMEBREW_NO_AUTO_UPDATE: 1
+      UNIXNU_FIRMWARE_DEFINES: SHENG_RAM_GB=12
+      SHENG_RAM_GB: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: device
+          submodules: recursive
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: UniXNU/UniXNU
+          ref: e839161d2405ef2fcb4bea26ba72e6203aabc1bf
+          path: UniXNU
+          submodules: recursive
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: UniXNU/uefi-sheng
+          ref: f8cd5789f33614fabee0901fbb512b050efbaa58
+          path: uefi-sheng
+          persist-credentials: false
+      - name: Prepare toolchain and diagnostic sources
+        run: |
+          set -euo pipefail
+          brew install dtc llvm lld ninja bison openssl@3
+          command -v 7zz >/dev/null || brew install sevenzip
+          mkdir toolchain
+          for name in clang llvm-lib llvm-rc llvm-nm llvm-objcopy llvm-objdump; do
+            ln -s "$(brew --prefix llvm)/bin/$name" "toolchain/$name"
+          done
+          for name in lld-link ld.lld; do
+            ln -s "$(brew --prefix lld)/bin/$name" "toolchain/$name"
+          done
+          echo "CLANG_BIN=$PWD/toolchain/" >> "$GITHUB_ENV"
+          echo "$(brew --prefix bison)/bin" >> "$GITHUB_PATH"
+          python3 device/scripts/patch-uefi-multiboot.py --unixnu UniXNU --uefi uefi-sheng --device device --macos-part macos
+          grep -F 'Linux %s: %r [SecureBoot=%s]' UniXNU/package/UniXNUPkg/Library/UniXNULib/Main.c
+      - name: Build firmware only
+        working-directory: UniXNU
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          ./unixnu defconfig sheng_macos_defconfig -D ../device --os macos-27
+          ./unixnu build firmware -D ../device --os macos-27 --uefi ../uefi-sheng
+      - name: Assemble and verify the diagnostic payload
+        run: |
+          set -euo pipefail
+          fd=$(find uefi-sheng/Build/shengPkg -name SILICIUM_UEFI.fd -print -quit)
+          test -s "$fd" && test "$(stat -f %z "$fd")" -eq 3145728
+          find uefi-sheng/Build/shengPkg -name 'Main.obj' -path '*UniXNULib*' -print
+          python3 - <<'PY'
+          from pathlib import Path
+          marker = 'Linux %s: %r [SecureBoot=%s]'.encode('utf-16le')
+          if not any(marker in f.read_bytes() for f in Path('uefi-sheng/Build/shengPkg').rglob('*.efi')):
+              raise SystemExit('Diagnostic code missing from EFI binaries')
+          PY
+          toolchain/clang --target=aarch64-linux-gnu -c uefi-sheng/BootShim/BootShim.S \
+            -o shim.elf -DREQUIRES_KERNEL_HEADER=1 -DFD_BASE=0xA7100000 -DFD_SIZE=0x300000
+          toolchain/llvm-objcopy -O binary shim.elf shim.bin
+          cat shim.bin "$fd" > uefi-payload.bin
+          shasum -a 256 uefi-payload.bin > SHA256SUMS
+          cat SHA256SUMS
+      - name: Encrypt firmware
+        env:
+          ARTIFACT_PASSWORD: ${{ secrets.ARTIFACT_PASSWORD }}
+        run: |
+          set -euo pipefail
+          test -n "$ARTIFACT_PASSWORD"
+          7zz a -t7z -mhe=on -p"$ARTIFACT_PASSWORD" -bsp0 diagnostic.7z uefi-payload.bin SHA256SUMS
+          7zz t -p"$ARTIFACT_PASSWORD" diagnostic.7z >/dev/null
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sheng-12gb-uefi-diagnostic
+          path: diagnostic.7z
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 0
