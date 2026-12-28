@@ -75,6 +75,7 @@ jobs:
     env:
       HOMEBREW_NO_AUTO_UPDATE: 1
       UNIXNU_LAB_USER: ${{ inputs.username }}
+      INSTALL_SEED_KEY: sheng-installation-seed
     steps:
       - name: resolve refs and validate inputs
         id: refs
@@ -236,7 +237,7 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: installation-seed.7z
-          key: sheng-12gb-encrypted-seed-v4-autologin-26C5035r-210g-${{ inputs.username }}-end
+          key: ${{ env.INSTALL_SEED_KEY }}
 
       - name: Validate platform ID and recover original seed
         env:
@@ -247,12 +248,20 @@ jobs:
           WORK_DIR: ${{ steps.refs.outputs.work_dir }}
         run: |
           [[ "$PLATFORM_ID" =~ ^[0-9a-fA-F]{8}$ ]] || { echo "Set an 8-hex platform ID"; exit 1; }
+          if [ "${{ steps.data-cache.outputs.cache-hit }}" = true ] && [ ! -s installation-seed.7z ]; then
+            echo "Seed cache reported a hit without a usable archive. Stopping." >&2
+            exit 1
+          fi
           if [ -f installation-seed.7z ]; then
             [ "${{ steps.data-cache.outputs.cache-hit }}" = true ] || { echo "Unexpected partial cache match"; exit 1; }
             mkdir -p "$WORK_DIR/runtime"
             7zz x -p"$ARTIFACT_PASSWORD" -orestored installation-seed.7z >/dev/null
             test -s restored/data.dbr
             test -s restored/inputs.json
+            grep -Fqx "macOS account $UNIXNU_LAB_USER" restored/revisions.txt || {
+              echo "Use the original installation account. This workflow never creates a second seed for another user." >&2
+              exit 1
+            }
             cp restored/data.dbr restored/inputs.json "$WORK_DIR/runtime/"
             cp -R restored/root-assets .
             for vol in OS SystemOS App; do
@@ -349,6 +358,11 @@ jobs:
                       actual = pathlib.Path('device/scripts/policies/macos-27.3-26C5035r') / vol / filename
                   if actual.read_bytes() != (policy / filename).read_bytes():
                       raise SystemExit('Mismatched root policy: ' + vol)
+          saved = pathlib.Path('restored/inputs.json')
+          if saved.exists():
+              original = json.loads(saved.read_text())
+              if sha != original['inputs']['data_ramdisk']['sha256'] or data['data_volume_uuid'] != original['data_volume_uuid']:
+                  raise SystemExit('Refusing to replace the original installation seed')
           dst = pathlib.Path('private-seed')
           dst.mkdir()
           shutil.copytree(assets, dst / 'root-assets')
@@ -361,6 +375,7 @@ jobs:
           echo "macOS account $UNIXNU_LAB_USER" >> private-seed/revisions.txt
 
       - name: Encrypt and test installation backup
+        if: steps.data-cache.outputs.cache-hit != 'true'
         env:
           ARTIFACT_PASSWORD: ${{ secrets.ARTIFACT_PASSWORD }}
         run: |
@@ -372,7 +387,7 @@ jobs:
         if: steps.data-cache.outputs.cache-hit != 'true'
         with:
           path: installation-seed.7z
-          key: sheng-12gb-encrypted-seed-v4-autologin-26C5035r-210g-${{ inputs.username }}-end
+          key: ${{ env.INSTALL_SEED_KEY }}
 
       - name: Encrypted installation seed
         uses: actions/upload-artifact@v4
