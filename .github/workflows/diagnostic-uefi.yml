@@ -1,4 +1,4 @@
-name: sheng 12 GB UEFI diagnostics
+name: sheng 12 GB standalone UEFI
 on:
   workflow_dispatch:
     inputs:
@@ -7,9 +7,13 @@ on:
         description: Firmware build host
         options: [ubuntu-24.04, macos-15]
         default: ubuntu-24.04
-      unsigned_linux_test:
+      unsigned_linux:
         type: boolean
-        description: Disable UEFI Secure Boot for a temporary unsigned Linux test
+        description: Disable UEFI Secure Boot for unsigned Linux
+        default: false
+      diagnostics:
+        type: boolean
+        description: Show the failed Linux boot stage and SecureBoot state
         default: false
 permissions:
   contents: read
@@ -20,8 +24,9 @@ jobs:
     timeout-minutes: 60
     env:
       HOMEBREW_NO_AUTO_UPDATE: 1
-      UNIXNU_FIRMWARE_DEFINES: SHENG_RAM_GB=12,ENABLE_SECUREBOOT=${{ inputs.unsigned_linux_test && '0' || '1' }},SHENG_BOOT_GUARD=1
+      UNIXNU_FIRMWARE_DEFINES: SHENG_RAM_GB=12,ENABLE_SECUREBOOT=${{ inputs.unsigned_linux && '0' || '1' }},SHENG_BOOT_GUARD=1
       SHENG_RAM_GB: 12
+      LINUX_DIAGNOSTICS: ${{ inputs.diagnostics }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -76,11 +81,12 @@ jobs:
           for dir in UniXNU UniXNU/out/sheng/macos-27.3-26C5035r/sheng_macos/tree; do
             install -Dm755 "$bin" "$dir/build/tools/uefiextract/uefiextract"
           done
-      - name: Apply the diagnostic patch
+      - name: Apply multiboot patches
         run: |
           set -euo pipefail
-          python3 device/scripts/patch-uefi-multiboot.py --unixnu UniXNU --uefi uefi-sheng --device device --macos-part macos
-          grep -F 'Linux %s: %r [SecureBoot=%s]' UniXNU/package/UniXNUPkg/Library/UniXNULib/Main.c
+          args=(--unixnu UniXNU --uefi uefi-sheng --device device --macos-part macos)
+          if [[ "$LINUX_DIAGNOSTICS" == true ]]; then args+=(--linux-diagnostics); fi
+          python3 device/scripts/patch-uefi-multiboot.py "${args[@]}"
       - name: Build firmware only
         working-directory: UniXNU
         env:
@@ -90,7 +96,7 @@ jobs:
           echo "Diagnostic firmware settings $UNIXNU_FIRMWARE_DEFINES"
           ./unixnu defconfig sheng_macos_defconfig -D ../device --os macos-27
           ./unixnu build firmware -D ../device --os macos-27 --uefi ../uefi-sheng
-      - name: Assemble and verify the diagnostic payload
+      - name: Assemble and verify the firmware payload
         run: |
           set -euo pipefail
           fd=$(find uefi-sheng/Build/shengPkg -name SILICIUM_UEFI.fd -print -quit)
@@ -98,10 +104,12 @@ jobs:
           test "$(wc -c < "$fd")" -eq 3145728
           find uefi-sheng/Build/shengPkg -name 'Main.obj' -path '*UniXNULib*' -print
           python3 - <<'PY'
+          import os
           from pathlib import Path
           marker = 'Linux %s: %r [SecureBoot=%s]'.encode('utf-16le')
-          if not any(marker in f.read_bytes() for f in Path('uefi-sheng/Build/shengPkg').rglob('*.efi')):
-              raise SystemExit('Diagnostic code missing from EFI binaries')
+          binaries = list(Path('uefi-sheng/Build/shengPkg').rglob('*.efi'))
+          if not binaries or any(marker in f.read_bytes() for f in binaries) != (os.environ['LINUX_DIAGNOSTICS'] == 'true'):
+              raise SystemExit('Unexpected EFI diagnostics setting')
           PY
           toolchain/clang --target=aarch64-linux-gnu -c uefi-sheng/BootShim/BootShim.S \
             -o shim.elf -DREQUIRES_KERNEL_HEADER=1 -DFD_BASE=0xA7100000 -DFD_SIZE=0x300000
@@ -119,7 +127,7 @@ jobs:
           7zz t -p"$ARTIFACT_PASSWORD" diagnostic.7z >/dev/null
       - uses: actions/upload-artifact@v4
         with:
-          name: sheng-12gb-uefi-diagnostic
+          name: sheng-12gb-uefi-${{ inputs.diagnostics && 'diagnostic' || 'clean' }}
           path: diagnostic.7z
           if-no-files-found: error
           retention-days: 7

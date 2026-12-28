@@ -306,6 +306,35 @@ def patch_unixnu_lib(unixnu: Path) -> None:
     )
 
     boot_c = unilib / "Boot.c"
+    replace_once(
+        boot_c,
+        '#include <Protocol/UniXNULoader.h>\n',
+        '#include <Protocol/UniXNULoader.h>\n' + SPMI_HELPER_C,
+        "Boot.c SPMI helper",
+    )
+    replace_once(
+        boot_c,
+        '    case UniXNUActionExit:\n'
+        '      UniXNULog ("action: exit");\n'
+        '      return EFI_SUCCESS;\n',
+        '    case UniXNUActionExit:\n'
+        '      UniXNULog ("action: exit");\n'
+        '      return EFI_SUCCESS;\n'
+        '    case UniXNUActionAndroid:\n'
+        '      UniXNULog ("action: android (SPMI SDAM 0x7149)");\n'
+        '      ShengSetBootFlagAndReset (FALSE);\n'
+        '      break;\n'
+        '    case UniXNUActionFastboot:\n'
+        '      UniXNULog ("action: fastboot (SPMI SDAM 0x7148)");\n'
+        '      ShengSetBootFlagAndReset (TRUE);\n'
+        '      break;\n',
+        "Boot.c RunAction android/fastboot",
+    )
+
+
+def patch_linux_diagnostics(unixnu: Path) -> None:
+    unilib = unixnu / "package/UniXNUPkg/Library/UniXNULib"
+    boot_c = unilib / "Boot.c"
     # Surface the failing UEFI operation without changing the status or authentication path.
     replace_once(
         boot_c,
@@ -354,30 +383,6 @@ def patch_unixnu_lib(unixnu: Path) -> None:
         (gShengSecureBootState == 1 ? L"1" : L"0"));
     } else {
   ''' + notice + '\n    }', "Main.c report Linux boot stage",
-    )
-    replace_once(
-        boot_c,
-        '#include <Protocol/UniXNULoader.h>\n',
-        '#include <Protocol/UniXNULoader.h>\n' + SPMI_HELPER_C,
-        "Boot.c SPMI helper",
-    )
-    replace_once(
-        boot_c,
-        '    case UniXNUActionExit:\n'
-        '      UniXNULog ("action: exit");\n'
-        '      return EFI_SUCCESS;\n',
-        '    case UniXNUActionExit:\n'
-        '      UniXNULog ("action: exit");\n'
-        '      return EFI_SUCCESS;\n'
-        '    case UniXNUActionAndroid:\n'
-        '      UniXNULog ("action: android (SPMI SDAM 0x7149)");\n'
-        '      ShengSetBootFlagAndReset (FALSE);\n'
-        '      break;\n'
-        '    case UniXNUActionFastboot:\n'
-        '      UniXNULog ("action: fastboot (SPMI SDAM 0x7148)");\n'
-        '      ShengSetBootFlagAndReset (TRUE);\n'
-        '      break;\n',
-        "Boot.c RunAction android/fastboot",
     )
 
 
@@ -437,9 +442,12 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--uefi", type=Path, required=True)
     ap.add_argument("--device", type=Path, default=DEVICE_ROOT)
     ap.add_argument("--macos-part", default="unixnu", help="GPT partition label for macOS (default: unixnu)")
+    ap.add_argument("--linux-diagnostics", action="store_true", help="Show Linux boot stage and SecureBoot state on failure")
     args = ap.parse_args(argv)
     patch_uefi_sheng(args.uefi)
     patch_unixnu_lib(args.unixnu)
+    if args.linux_diagnostics:
+        patch_linux_diagnostics(args.unixnu)
     patch_sheng_ufs(args.device, args.macos_part)
     print(f"PASS: multiboot patches applied (macos_part={args.macos_part})")
     return 0
