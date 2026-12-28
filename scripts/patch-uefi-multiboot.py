@@ -386,6 +386,64 @@ def patch_linux_diagnostics(unixnu: Path) -> None:
     )
 
 
+def patch_linux_watchdog(unixnu: Path, uefi: Path) -> None:
+    """Keep the firmware timer through Linux loading, release it at successful handoff."""
+    guard = uefi / "Platforms/Xiaomi/shengPkg/Drivers/ShengBootGuardDxe/ShengBootGuardDxe.c"
+    boot = unixnu / "package/UniXNUPkg/Library/UniXNULib/Boot.c"
+    # Private, boot-services-only protocol. Its interface points to a BOOLEAN owned
+    # by the DXE driver, so the exit callback never needs to locate a protocol.
+    guid = """STATIC EFI_GUID mShengLinuxHandoffGuid = {
+  0x37626b01, 0xc024, 0x434b, { 0x9c, 0x20, 0x6e, 0xb9, 0x45, 0x77, 0x4d, 0x95 }
+};
+"""
+    replace_once(guard, "STATIC EFI_EVENT PingEvent;",
+                 guid + "STATIC BOOLEAN mLinuxHandoff = FALSE;\nSTATIC EFI_EVENT PingEvent;",
+                 "guard handoff flag")
+    handoff = """  gBS->SetTimer (PingEvent, TimerCancel, 0);
+  ShengWatchdogCall (BR_WDT_PING, 0, 0);"""
+    replace_once(guard, handoff, """  gBS->SetTimer (PingEvent, TimerCancel, 0);
+  if (mLinuxHandoff) {
+    if (ShengWatchdogCall (BR_WDT_CONTROL, BR_WDT_DISABLE, 0) == 0) {
+      return;
+    }
+    DEBUG ((DEBUG_ERROR, "Sheng: Linux watchdog release failed\\n"));
+  }
+  ShengWatchdogCall (BR_WDT_PING, 0, 0);""", "guard Linux ExitBootServices")
+    tail = "  return Status;\n}"
+    replace_once(guard, tail, """  if (!EFI_ERROR (Status)) {
+    Status = gBS->InstallProtocolInterface (&ImageHandle, &mShengLinuxHandoffGuid,
+                                            EFI_NATIVE_INTERFACE, &mLinuxHandoff);
+  }
+  if (EFI_ERROR (Status)) {
+    gBS->CloseEvent (PingEvent);
+    gBS->CloseEvent (ExitEvent);
+  }
+  return Status;
+}""", "publish guard handoff protocol")
+    replace_once(boot, "EFI_STATUS\nUniXNUBootEntry (",
+                 guid + "\nEFI_STATUS\nUniXNUBootEntry (", "boot handoff GUID")
+    local = "  CHAR16                     *ExitData;"
+    replace_once(boot, local, local + "\n  VOID                       *ShengFlag;", "handoff local")
+    marker = "  ExitDataSize = 0;"
+    replace_once(boot, marker, marker + """
+  ShengFlag = NULL;
+  if (Entry->Type == UniXNUEntryLinux) {
+    Status = gBS->LocateProtocol (&mShengLinuxHandoffGuid, NULL, &ShengFlag);
+    if (EFI_ERROR (Status) || (ShengFlag == NULL)) {
+      UniXNULog ("boot: Linux watchdog handoff unavailable");
+      gBS->UnloadImage (Image);
+      Status = EFI_NOT_READY;
+      goto Done;
+    }
+    *(BOOLEAN *)ShengFlag = TRUE;
+  }""", "mark Linux before StartImage")
+    marker = "  Status       = gBS->StartImage (Image, &ExitDataSize, &ExitData);"
+    replace_once(boot, marker, marker + """
+  if (ShengFlag != NULL) {
+    *(BOOLEAN *)ShengFlag = FALSE;
+  }""", "clear handoff if Linux returns")
+
+
 def patch_sheng_ufs(device: Path, part_label: str) -> None:
     p = device / "drivers/ShengUfs/RootLayout.h"
     src = p.read_text(encoding="utf-8")
@@ -443,11 +501,14 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--device", type=Path, default=DEVICE_ROOT)
     ap.add_argument("--macos-part", default="unixnu", help="GPT partition label for macOS (default: unixnu)")
     ap.add_argument("--linux-diagnostics", action="store_true", help="Show Linux boot stage and SecureBoot state on failure")
+    ap.add_argument("--linux-watchdog-handoff", action="store_true", help="Release the inherited timer on Linux entry")
     args = ap.parse_args(argv)
     patch_uefi_sheng(args.uefi)
     patch_unixnu_lib(args.unixnu)
     if args.linux_diagnostics:
         patch_linux_diagnostics(args.unixnu)
+    if args.linux_watchdog_handoff:
+        patch_linux_watchdog(args.unixnu, args.uefi)
     patch_sheng_ufs(args.device, args.macos_part)
     print(f"PASS: multiboot patches applied (macos_part={args.macos_part})")
     return 0

@@ -15,6 +15,10 @@ on:
         type: boolean
         description: Show the failed Linux boot stage and SecureBoot state
         default: false
+      linux_watchdog_handoff:
+        type: boolean
+        description: Test Linux handoff without an inherited Gunyah timer
+        default: false
 permissions:
   contents: read
 
@@ -27,6 +31,7 @@ jobs:
       UNIXNU_FIRMWARE_DEFINES: SHENG_RAM_GB=12,ENABLE_SECUREBOOT=${{ inputs.unsigned_linux && '0' || '1' }},SHENG_BOOT_GUARD=1
       SHENG_RAM_GB: 12
       LINUX_DIAGNOSTICS: ${{ inputs.diagnostics }}
+      LINUX_HANDOFF: ${{ inputs.linux_watchdog_handoff }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -86,6 +91,7 @@ jobs:
           set -euo pipefail
           args=(--unixnu UniXNU --uefi uefi-sheng --device device --macos-part macos)
           if [[ "$LINUX_DIAGNOSTICS" == true ]]; then args+=(--linux-diagnostics); fi
+          if [[ "$LINUX_HANDOFF" == true ]]; then args+=(--linux-watchdog-handoff); fi
           python3 device/scripts/patch-uefi-multiboot.py "${args[@]}"
       - name: Build firmware only
         working-directory: UniXNU
@@ -110,6 +116,15 @@ jobs:
           binaries = list(Path('uefi-sheng/Build/shengPkg').rglob('*.efi'))
           if not binaries or any(marker in f.read_bytes() for f in binaries) != (os.environ['LINUX_DIAGNOSTICS'] == 'true'):
               raise SystemExit('Unexpected EFI diagnostics setting')
+          from uuid import UUID
+          guid = UUID('37626b01-c024-434b-9c20-6eb945774d95').bytes_le
+          matches = {f.stem.lower() for f in binaries if guid in f.read_bytes()}
+          if os.environ['LINUX_HANDOFF'] == 'true':
+              if 'shengbootguarddxe' not in matches or len(matches) < 2:
+                  raise SystemExit(f'Incomplete watchdog handoff: {matches}')
+              print('Linux handoff protocol present in', sorted(matches))
+          elif matches:
+              raise SystemExit('Unexpected Linux handoff protocol')
           PY
           toolchain/clang --target=aarch64-linux-gnu -c uefi-sheng/BootShim/BootShim.S \
             -o shim.elf -DREQUIRES_KERNEL_HEADER=1 -DFD_BASE=0xA7100000 -DFD_SIZE=0x300000
@@ -127,7 +142,7 @@ jobs:
           7zz t -p"$ARTIFACT_PASSWORD" diagnostic.7z >/dev/null
       - uses: actions/upload-artifact@v4
         with:
-          name: sheng-12gb-uefi-${{ inputs.diagnostics && 'diagnostic' || 'clean' }}
+          name: sheng-12gb-uefi-${{ inputs.linux_watchdog_handoff && 'handoff' || inputs.diagnostics && 'diagnostic' || 'clean' }}
           path: diagnostic.7z
           if-no-files-found: error
           retention-days: 7
