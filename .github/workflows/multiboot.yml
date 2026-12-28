@@ -43,6 +43,11 @@ on:
         type: choice
         options: ["210"]
         default: "210"
+      username:
+        description: "macOS administrator short name (keep unchanged for upgrades)"
+        type: string
+        required: true
+        default: "honus"
       menu_timeout:
         description: "Menu timeout in seconds"
         type: string
@@ -69,6 +74,7 @@ jobs:
     timeout-minutes: 360
     env:
       HOMEBREW_NO_AUTO_UPDATE: 1
+      UNIXNU_LAB_USER: ${{ inputs.username }}
     steps:
       - name: resolve refs and validate inputs
         id: refs
@@ -82,6 +88,10 @@ jobs:
           OS_INPUT: ${{ inputs.os }}
           PAGE_INPUT: ${{ inputs.page_size }}
         run: |
+          if [[ ! "$UNIXNU_LAB_USER" =~ ^[a-z][a-z0-9_]{0,30}$ ]] || [[ "$UNIXNU_LAB_USER" =~ ^(root|daemon|nobody|guest|shared)$ ]]; then
+            echo "Choose a non-reserved lowercase account name starting with a letter." >&2
+            exit 1
+          fi
           if [[ -z "$ARTIFACT_PASSWORD" ]]; then
             echo "Set ARTIFACT_PASSWORD in repository secrets." >&2
             exit 1
@@ -150,6 +160,13 @@ jobs:
 
       - name: apply multiboot UEFI and ShengUfs patches
         run: |
+          python3 - <<'PY'
+          import os
+          from pathlib import Path
+          path = Path('device/package/BootDiagExport.c')
+          src = path.read_text()
+          path.write_text(src.replace('/Users/unixnu/', '/Users/' + os.environ['UNIXNU_LAB_USER'] + '/'))
+          PY
           python3 device/scripts/patch-uefi-multiboot.py \
             --unixnu UniXNU \
             --uefi uefi-sheng \
@@ -219,7 +236,7 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: installation-seed.7z
-          key: sheng-12gb-encrypted-seed-v3-autologin-26C5035r-210g
+          key: sheng-12gb-encrypted-seed-v4-autologin-26C5035r-210g-${{ inputs.username }}-end
 
       - name: Validate platform ID and recover original seed
         env:
@@ -341,6 +358,7 @@ jobs:
           for dir in device UniXNU NativeMetal uefi-sheng; do
             echo "$dir $(git -C "$dir" rev-parse HEAD)"
           done > private-seed/revisions.txt
+          echo "macOS account $UNIXNU_LAB_USER" >> private-seed/revisions.txt
 
       - name: Encrypt and test installation backup
         env:
@@ -354,7 +372,7 @@ jobs:
         if: steps.data-cache.outputs.cache-hit != 'true'
         with:
           path: installation-seed.7z
-          key: sheng-12gb-encrypted-seed-v3-autologin-26C5035r-210g
+          key: sheng-12gb-encrypted-seed-v4-autologin-26C5035r-210g-${{ inputs.username }}-end
 
       - name: Encrypted installation seed
         uses: actions/upload-artifact@v4
