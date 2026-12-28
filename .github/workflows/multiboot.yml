@@ -14,9 +14,9 @@ on:
   workflow_dispatch:
     inputs:
       runner:
-        description: "GitHub macOS runner (macos-15 has much shorter queue than macos-26)"
+        description: "GitHub macOS build host (target remains arm64)"
         type: choice
-        options: ["macos-15", "macos-26"]
+        options: ["macos-15", "macos-26", "macos-15-intel"]
         default: "macos-26"
       os:
         description: "OS profile"
