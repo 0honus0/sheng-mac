@@ -51,7 +51,7 @@ on:
       menu_timeout:
         description: "Menu timeout in seconds"
         type: string
-        default: "8"
+        default: "15"
       build_root_storage:
         description: "Also build the root image for a first install"
         type: boolean
@@ -117,8 +117,8 @@ jobs:
             echo "macos_part_label must be alphanumeric/underscore/hyphen, got '$INPUT_PART_LABEL'" >&2
             exit 1
           fi
-          UNIXNU_REF=e839161d2405ef2fcb4bea26ba72e6203aabc1bf
-          NATIVEMETAL_REF=6e484f522ef620d1fa93a58a32f3f27ea054b43e
+          UNIXNU_REF=45d3308c932cc32ee3b604900ed4e347a4ba59d1
+          NATIVEMETAL_REF=19d7e705ad716b3659908a7bc2eb7536de0b65e0
           case "$OS_INPUT" in
             macos)
               OS_DIR="macos-27.3-26C5035r"
@@ -158,6 +158,21 @@ jobs:
           ref: f8cd5789f33614fabee0901fbb512b050efbaa58
           path: uefi-sheng
           submodules: false
+
+      - name: Verify companion pins and AppleKeyStoreState
+        run: |
+          python3 - <<'PY'
+          import subprocess, tomllib
+          from pathlib import Path
+          pins = tomllib.loads(Path('device/configs/companion-pins.toml').read_text())['companion']
+          for name, folder in [('unixnu', 'UniXNU'), ('nativemetal', 'NativeMetal'), ('uefi', 'uefi-sheng')]:
+              revision = subprocess.check_output(['git', '-C', folder, 'rev-parse', 'HEAD'], text=True).strip()
+              if revision != pins[name]['commit']:
+                  raise SystemExit('Unexpected revision for ' + folder)
+          PY
+          aks=$(git -C UniXNU/drivers/AppleKeyStoreState rev-parse HEAD)
+          echo "AppleKeyStoreState $aks"
+          test "$aks" = 25b0619fcd700be9e3d0289c7a6b7404a6f69df5
 
       - name: apply multiboot UEFI and ShengUfs patches
         run: |
@@ -403,6 +418,7 @@ jobs:
       - name: build selector, BootShim+FD, and stage ESP bundle
         env:
           WORK_DIR: ${{ steps.refs.outputs.work_dir }}
+          INIT_DATA: ${{ inputs.init_data }}
           MENU_TIMEOUT: ${{ inputs.menu_timeout }}
           RAM_TARGET: ${{ inputs.ram }}
         run: |
@@ -443,7 +459,7 @@ jobs:
           timeout = int(os.environ['MENU_TIMEOUT'])
           text = re.sub(r'(?m)^timeout\s*=\s*\d+', f'timeout = {timeout}', text, count=1)
 
-          multiboot_entries = """
+          multiboot_entries = r"""
           [[entry]]
           id = "android"
           title = "HyperOS (Android)"
@@ -473,6 +489,17 @@ jobs:
           """
           if 'action = "android"' not in text:
               text = text.rstrip() + "\n" + "\n".join(line.lstrip() for line in multiboot_entries.strip().splitlines()) + "\n"
+          if os.environ['INIT_DATA'] == 'false':
+              import tomllib
+              header, *blocks = re.split(r'(?m)^\[\[entry\]\]', text)
+              entries = {tomllib.loads(b)['id']: b for b in blocks}
+              header = header.replace('default = "xnu"', 'default = "android"')
+              order = ['android', 'xnu', 'debian', 'fastboot', 'reset', 'shutdown']
+              text = header + ''.join('[[entry]]' + entries[key].rstrip() + '\n' for key in order)
+              cfg = tomllib.loads(text)
+              if cfg['boot']['default'] != 'android' or 'data-reset=' in text or cfg['boot']['timeout'] != timeout:
+                  raise SystemExit('Unsafe update menu')
+              print('Update menu verified:', order, timeout)
           toml_path.write_text(text, encoding='utf-8', newline='\n')
           print("Updated ESP unixnu.toml with HyperOS and Fastboot actions")
           PY
