@@ -2,7 +2,7 @@ name: sheng public macOS (encrypted downloads)
 
 # Builds persistent multiboot artifacts for Xiaomi Pad 6S Pro (sheng):
 #   1. esp-bundle: /EFI/UniXNU/ tree (kernel, ADT, GPU addon, data.dbr, unixnu.toml
-#      with macOS, HyperOS, Fastboot, Restart, Power off + Linux/Windows 11 templates)
+#      with macOS, HyperOS, Debian, Fastboot, Restart, Power off + Windows 11 template)
 #      ready to copy onto the tablet's FAT32 `esp` partition.
 #   2. multiboot-uefi: uefi-payload.bin (BootShim + SILICIUM_UEFI.fd with ShengUfsBlockIoDxe
 #      and SPMI SDAM HyperOS/Fastboot actions), selector.bin (bare-metal AArch64 selector),
@@ -214,7 +214,7 @@ jobs:
         run: |
           command -v 7zz >/dev/null || brew install sevenzip
 
-      - name: Restore encrypted seed only
+      - name: Restore encrypted Data seed and root verification files
         id: data-cache
         uses: actions/cache/restore@v4
         with:
