@@ -52,7 +52,7 @@ jobs:
           repository: UniXNU/uefi-sheng
           ref: ${{ steps.refs.outputs.uefi_ref }}
           persist-credentials: false
-      - name: Apply only the Linux arm64e and LSE changes from UniXNU PR 460
+      - name: Apply Linux arm64e, LSE and compiler-rt support for sheng
         working-directory: UniXNU
         run: |
           set -euo pipefail
@@ -66,6 +66,9 @@ jobs:
             fi
           }
           apply_once "$lab/arm64e-env.patch"
+          apply_once "$lab/arm64e-libcc.patch"
+          apply_once "$lab/sheng-libcc-division.patch"
+          python3 -m py_compile scripts/linux/prepare-xnu.py
           patch=arm64-lse-atomics-feature-guard.patch
           series=profiles/arch/arm64e/patches/xnu/series
           # The planner resolves each path relative to the series file.
@@ -324,6 +327,20 @@ jobs:
           export CPLUS_INCLUDE_PATH="$SHENG_HID_INCLUDES"
           ./unixnu build kernel -D ../device --os macos-27
           python3 ../downstream/scripts/linux-kernel-facts.py
+      - name: Inspect the target and required runtime definitions
+        if: always() && !cancelled()
+        working-directory: UniXNU
+        run: |
+          set -euo pipefail
+          lib=$(find out -name libcc_kext.a -type f -print -quit)
+          if [[ -z "$lib" && "${{ job.status }}" == failure ]]; then exit 0; fi
+          test -s "$lib"
+          cat "$lib.target"
+          grep -q '^arm64e-apple-ios27\.0 ' "$lib.target"
+          llvm-nm --defined-only "$lib" > "$RUNNER_TEMP/libcc-symbols"
+          for symbol in ___llvm_profile_get_size_for_buffer_internal ___llvm_profile_write_buffer_internal ___udivti3 ___udivmodti4; do
+            grep -E " [Tt] $symbol$" "$RUNNER_TEMP/libcc-symbols"
+          done
       - name: Report bounded failures
         if: failure()
         run: |

@@ -1,0 +1,55 @@
+# Build the unsigned division builtins used by Sheng AudioProbe from the same LLVM checkout.
+--- a/scripts/linux/prepare-xnu.py
++++ b/scripts/linux/prepare-xnu.py
+@@ -103,39 +103,42 @@
+                     ['-C', directory, 'checkout', '-q', 'FETCH_HEAD']):
+         subprocess.run(['git', *map(str, command)], check=True)
+ 
+ 
+ def build_cc_kext():
+-    # The profile half of compiler-rt's cc_kext recipe (cmake/Modules/CompilerRTDarwinUtils.cmake: PROFILE_SOURCES,
+-    # -mkernel, KERNEL_USE). The builtins half is left out: the kernel link needs none of it. KERNEL_USE selects the
+-    # kernel headers (Kernel.framework); inttypes.h, stdio.h and gethostuuid.h come from Libc and Libsyscall, as they
+-    # do from an SDK's usr/include.
++    # Sheng AudioProbe uses 128-bit unsigned division. Build the two real
++    # compiler-rt builtins alongside the profile runtime for the same target.
+     out = FAKEROOT / 'usr/local/lib/kernel/libcc_kext.a'
+     arch, version = os.environ.get('UNIXNU_XNU_ARCH', 'arm64'), os.environ.get('UNIXNU_IOS_VERSION', '17.0')
+     triple = f'{arch}-apple-ios{version}'
+     stamp = out.with_name(out.name + '.target')
+-    if out.is_file() and stamp.is_file() and stamp.read_text().strip() == triple:
++    stamp_value = f'{triple} {LLVM_COMMIT} udivti3 udivmodti4'
++    if out.is_file() and stamp.is_file() and stamp.read_text().strip() == stamp_value:
+         return
+     src = ROOT / '.cache/linux'
+     fetch(src / 'llvm-project', 'https://github.com/llvm/llvm-project', LLVM_COMMIT,
+           'compiler-rt/lib/profile', 'compiler-rt/include/profile')
+     fetch(src / 'Libc', 'https://github.com/apple-oss-distributions/Libc.git', LIBC_COMMIT, 'include')
+     rt = src / 'llvm-project/compiler-rt'
+     objects = src / 'cc_kext'
+     objects.mkdir(parents=True, exist_ok=True)
+     out.parent.mkdir(parents=True, exist_ok=True)
+-    for name in PROFILE_SOURCES:
++    builtins = ('udivti3', 'udivmodti4')
++    if not (rt / 'lib/builtins/udivti3.c').is_file():
++        subprocess.run(['git', '-C', rt.parent, 'sparse-checkout', 'add', 'compiler-rt/lib/builtins'], check=True)
++    for name in PROFILE_SOURCES + builtins:
++        group = 'builtins' if name in builtins else 'profile'
+         subprocess.run(['xcrun', 'clang', '-target', triple, '-arch', arch, '-isysroot', FAKEROOT,
+                         '-mkernel', '-DKERNEL_USE', '-O3', '-fPIC', '-w',
+                         '-I', rt / 'include', '-I', FAKEROOT / 'System/Library/Frameworks/Kernel.framework/Headers',
+                         '-idirafter', src / 'Libc/include', '-idirafter', XNU / 'libsyscall/wrappers',
+-                        '-c', rt / f'lib/profile/{name}.c', '-o', objects / f'{name}.o'], check=True)
++                        '-c', rt / f'lib/{group}/{name}.c', '-o', objects / f'{name}.o'], check=True)
+     pending = out.with_name(out.name + '.next')
+-    subprocess.run(['xcrun', 'libtool', '-static', '-o', pending, *(objects / f'{n}.o' for n in PROFILE_SOURCES)],
++    subprocess.run(['xcrun', 'libtool', '-static', '-o', pending, *(objects / f'{n}.o' for n in PROFILE_SOURCES + builtins)],
+                    check=True)
+     pending.replace(out)
+-    stamp.write_text(triple + '\n')
++    stamp.write_text(stamp_value + '\n')
+     info(f'libcc_kext.a: {out}')
+ 
+ 
+ if __name__ == '__main__':
+     mode = sys.argv[1] if len(sys.argv) > 1 else ''
