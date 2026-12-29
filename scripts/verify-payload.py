@@ -3,6 +3,7 @@ from pathlib import Path
 import hashlib
 import json
 import os
+import struct
 
 
 def digest(path):
@@ -12,6 +13,18 @@ def digest(path):
 
 def read(path):
     return json.loads(path.read_text())
+
+
+def stable_adt(data):
+    # UniXNU devicetree.generate() supplies fresh entropy on each payload build.
+    # Compare a view of the ADT only. Keep the actual payload and its hash intact.
+    header = struct.pack('<32sI', b'random-seed', 256)
+    if data.count(header) != 1:
+        raise ValueError('Unexpected ADT random-seed format')
+    start = data.index(header) + len(header)
+    if start % 4 or start + 256 > len(data):
+        raise ValueError('Truncated or misaligned ADT random-seed')
+    return data[:start] + data[start+256:]
 
 
 def verify(work, lab, control, candidate, original):
@@ -32,9 +45,11 @@ def verify(work, lab, control, candidate, original):
         path = candidate / ('kernel.macho' + suffix)
         if not path.stat().st_size or digest(path) != meta[key + '_sha256']:
             raise ValueError('Invalid payload component ' + key)
-    for name in ('kernel.macho.adt', 'kernel.macho.vroot'):
-        if not (control / name).stat().st_size or digest(control / name) != digest(candidate / name):
-            raise ValueError('Different device or root policy')
+    if stable_adt((control / 'kernel.macho.adt').read_bytes()) != stable_adt((candidate / 'kernel.macho.adt').read_bytes()):
+        raise ValueError('Device tree differs outside random-seed')
+    policy = control / 'kernel.macho.vroot'
+    if not policy.stat().st_size or digest(policy) != digest(candidate / policy.name):
+        raise ValueError('Different root policy')
     if read(candidate / 'kernel.macho.crypto-hmac.json')['kernel_sha256'] != meta['payload_kernel_sha256']:
         raise ValueError('Seal report is not for this kernel')
     identity = seed['data_volume_uuid'].encode('ascii')
