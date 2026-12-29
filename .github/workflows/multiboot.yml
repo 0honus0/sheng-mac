@@ -50,6 +50,10 @@ on:
         description: "Menu timeout in seconds"
         type: string
         default: "15"
+      remote_login:
+        description: "Enable macOS Remote Login (SSH) on every normal boot"
+        type: boolean
+        default: false
       build_root_storage:
         description: "Also build root storage using the original seed"
         type: boolean
@@ -90,6 +94,7 @@ jobs:
           [[ "$UNIXNU_LAB_USER" =~ ^[a-z][a-z0-9_]{0,30}$ ]] || exit 1
           [[ "$MENU_TIMEOUT" =~ ^[1-9][0-9]*$ ]] || exit 1
           python3 downstream/scripts/prepare.py
+          python3 -m unittest discover -s downstream/tests
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
@@ -280,6 +285,7 @@ jobs:
       - name: build selector, BootShim+FD, and stage ESP bundle
         if: ${{ !inputs.check_only }}
         env:
+          REMOTE_LOGIN: ${{ inputs.remote_login }}
           MENU_TIMEOUT: ${{ inputs.menu_timeout }}
           RAM_TARGET: ${{ inputs.ram }}
         run: |
@@ -353,6 +359,9 @@ jobs:
           import tomllib
           header, *blocks = re.split(r'(?m)^\[\[entry\]\]', text)
           entries = {tomllib.loads(b)['id']: b for b in blocks}
+          if os.environ['REMOTE_LOGIN'] == 'true':
+              from downstream.scripts.ssh_boot import enable_ssh
+              entries['xnu'] = enable_ssh(entries['xnu'])
           header = header.replace('default = "xnu"', 'default = "android"')
           order = ['android', 'xnu', 'debian', 'fastboot', 'reset', 'shutdown']
           text = header + ''.join('[[entry]]' + entries[key].rstrip() + '\n' for key in order)
@@ -363,6 +372,9 @@ jobs:
           toml_path.write_text(text, encoding='utf-8', newline='\n')
           print("Updated ESP unixnu.toml with HyperOS and Fastboot actions")
           PY
+          # For installation in the active user session, outside EFI and the Data seed.
+          mkdir -p esp-bundle/maintenance
+          cp downstream/scripts/widget-recovery.sh esp-bundle/maintenance/
 
       - name: Encrypt boot files
         if: ${{ !inputs.check_only }}

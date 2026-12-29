@@ -14,6 +14,26 @@ summary. To build, use the reviewed device commit and clear `check_only`.
 The default build host is `macos-26`. Encrypted ESP and UEFI artifacts expire
 after one day. Enable `build_root_storage` only when a root image is needed.
 
+## Login workarounds for 26C5035r
+
+Select `remote_login` only on devices where SSH should start on every boot.
+The default is off. The sheng launch policy rewrites disabled.plist at boot
+([#110](https://github.com/UniXNU/UniXNU-sheng/pull/110),
+[#120](https://github.com/UniXNU/UniXNU-sheng/pull/120)). This option adds
+`enable-jobs=com.openssh.sshd` only to the daily macOS entry. Remove that
+flag to restore the normal policy. No passwords or authorized keys are added.
+
+For [grey widgets after automatic login](https://github.com/UniXNU/UniXNU-sheng/issues/292),
+run `bash scripts/widget-recovery.sh install` as the desktop user once.
+The same script is included in the encrypted ESP bundle under `maintenance/`.
+Keep it outside the EFI directory. On the next login it waits 55 seconds,
+checks for a successful unlock and a subsequent stale lock report from
+NotificationCenter, then requests a single restart of this user's chronod
+and NotificationCenter if both are present. It cannot fix a failed unlock.
+It records only the date and result in
+`~/Library/Application Support/local.sheng.widget-recovery/result`.
+Run `bash scripts/widget-recovery.sh remove` after the upstream fix.
+
 ## Maintenance
 
 - `scripts/prepare.py` applies the account patch and stages `overlay/` in a
