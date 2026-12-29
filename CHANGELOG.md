@@ -4,6 +4,7 @@
 
 | 时间（北京时间） | 变更项 | 提交 |
 | --- | --- | --- |
+| 2026-12-29 23:25 | 为 Linux 交叉编译的 arm64e 内核启用 Apple 驱动使用的 Block 描述符签名，避免 USB 定时器创建时直接读取带签名的指针。 | [`decaaea`](https://github.com/0honus0/sheng-mac/commit/decaaea0a660e79be5886b145d1ae53f32754dbf) |
 | 2026-12-29 22:59 | Linux 配对编译在构建存储驱动前恢复原安装的 OS、SystemOS、App 根卷策略，将同批生成的 `kernel.macho.vroot` 与内核成对交付。 | [`025fe44`](https://github.com/0honus0/sheng-mac/commit/025fe4412c7e291cfa4625f3ab5ac09426599f86) |
 | 2026-12-29 21:58 | 让 Clang 在编译 arm64e 内核与扩展时区分内核 ABI，汇编器同步处理。按 Darwin 的编译选项隐藏两个除法辅助符号。 | [`8dab5cc`](https://github.com/0honus0/sheng-mac/commit/8dab5ccafa0f6844b350a63ecd939019fafdff60) |
 | 2026-12-29 19:03 | 为 Linux 编译的测试内核复用原安装种子的 Data 卷标识，供现有安装试用。 | [`e24c881`](https://github.com/0honus0/sheng-mac/commit/e24c881255d021f670f70e8c7614877cfb9d486d) |
