@@ -108,7 +108,7 @@ jobs:
           set -euo pipefail
           apt_opts=(-o Acquire::Retries=2 -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20 -o DPkg::Lock::Timeout=60)
           sudo apt-get "${apt_opts[@]}" update -qq
-          sudo apt-get "${apt_opts[@]}" install -y --no-install-recommends build-essential pkg-config ninja-build python3-dev libssl-dev zlib1g-dev libbsd-dev uuid-dev llvm-dev libclang-dev device-tree-compiler git patch flex bison bzip2 cpio rsync curl wget ca-certificates tcsh unifdef cmake clang lld mtools libtool automake autoconf libxml2-dev liblzma-dev libzstd-dev
+          sudo apt-get "${apt_opts[@]}" install -y --no-install-recommends build-essential pkg-config ninja-build python3-dev python3-venv libssl-dev zlib1g-dev libbsd-dev uuid-dev llvm-dev libclang-dev device-tree-compiler git patch flex bison bzip2 cpio rsync curl wget ca-certificates tcsh unifdef cmake clang lld mtools libtool automake autoconf libxml2-dev liblzma-dev libzstd-dev
           python3 UniXNU/scripts/linux/setup-toolchain.py --check
       - name: Build selector and BootShim as a separate Linux control
         run: |
@@ -202,6 +202,16 @@ jobs:
         with:
           key: ${{ steps.compiler.outputs.key }}
           path: /opt/unixnu-linux/llvm
+      # IIG is rebuilt on every run. Its generator patch does not change cached Clang.
+      - name: Generate kernel member calls with XNU's OSMemberFunctionCast
+        run: |
+          set -euo pipefail
+          patch=UniXNU/scripts/linux/iig-port-darwin-target.patch
+          grep -q '^+++ b/iig.cpp' "$patch"
+          if ! grep -Fq 'OSMemberFunctionCast(cfnty, &(self), func)' "$patch"; then
+            printf '\n' >> "$patch"
+            cat downstream/patches/linux/iig-kernel-cast.patch >> "$patch"
+          fi
       - name: Build XNU tools and install Linux host wrappers
         if: contains(github.event.head_commit.message, '[full]')
         run: |
@@ -333,13 +343,24 @@ jobs:
           python3 ../downstream/scripts/linux-kernel-facts.py
           kernel=out/sheng/macos-27.3-26C5035r/sheng_macos/kernel/kernel.macho
           test -s "$kernel" && test ! -L "$kernel" || exit 1
+          python3 -m venv "$RUNNER_TEMP/inspect"
+          "$RUNNER_TEMP/inspect/bin/pip" install --only-binary=:all: capstone==5.0.6
+          "$RUNNER_TEMP/inspect/bin/python" ../downstream/scripts/check-dispatch.py "$kernel" | tee -a "$GITHUB_STEP_SUMMARY"
+          test -s "${kernel%.macho}.json"
           mkdir ../kernel-lab
           cp "$kernel" ../kernel-lab/kernel.macho
+          python3 - "${kernel%.macho}.json" <<'PY'
+          import json, re, sys
+          from pathlib import Path
+          abi = json.loads(Path(sys.argv[1]).read_text())['adreno_abi_sha256']
+          assert re.fullmatch('[a-f0-9]{64}', abi)
+          Path('../kernel-lab/adreno.sha256').write_text(abi + '\n')
+          PY
           cd ..
           for source in device UniXNU NativeMetal uefi-sheng downstream; do
             echo "$source $(git -C "$source" rev-parse HEAD)"
           done > kernel-lab/revisions.txt
-          (cd kernel-lab && sha256sum kernel.macho revisions.txt > SHA256SUMS)
+          (cd kernel-lab && sha256sum kernel.macho adreno.sha256 revisions.txt > SHA256SUMS)
       - name: Inspect the target and required runtime definitions
         if: always() && !cancelled()
         working-directory: UniXNU
@@ -363,6 +384,7 @@ jobs:
           if-no-files-found: error
           path: |
             kernel-lab/kernel.macho
+            kernel-lab/adreno.sha256
             kernel-lab/revisions.txt
             kernel-lab/SHA256SUMS
       - name: Report bounded failures
