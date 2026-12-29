@@ -77,7 +77,7 @@ jobs:
           python3 UniXNU/scripts/linux/setup-toolchain.py --check
       - name: Build selector and BootShim as a separate Linux control
         run: |
-          clang --version | head -1
+          clang --version | sed -n '1p'
           ld.lld --version
           clang --target=aarch64-none-elf -std=c11 -O2 -ffreestanding -fno-builtin -fno-stack-protector -fno-unwind-tables -fno-asynchronous-unwind-tables -fno-pic -fno-pie -fno-jump-tables -mgeneral-regs-only -mstrict-align -mcmodel=tiny -mbranch-protection=none -fno-zero-initialized-in-bss -Wall -Wextra -Werror -c device/firmware/selector/selector.c -o selector.o
           ld.lld -nostdlib -static --image-base=0x0 -Ttext=0x0 -e 0x0 -o selector.elf selector.o
@@ -113,10 +113,13 @@ jobs:
           curl -fsSL --retry 2 https://github.com/llvm/llvm-project/releases/download/llvmorg-23.1.7/LLVM-23.1.7-Linux-X64.tar.zst -o "$RUNNER_TEMP/llvm23.tar.zst"
           (cd "$RUNNER_TEMP" && echo 'bfee2ae6c504a25959214f4af7bfaa7e29b4aaef54f98f59daa3385449c5baf0  llvm23.tar.zst' | sha256sum -c -)
           mkdir -p "$RUNNER_TEMP/llvm23"
-          tar --zstd -xf "$RUNNER_TEMP/llvm23.tar.zst" --strip-components=1 -C "$RUNNER_TEMP/llvm23"
-          export PATH="$RUNNER_TEMP/llvm23/bin:$PATH"
+          set -o pipefail
+          zstd --long=30 -dc "$RUNNER_TEMP/llvm23.tar.zst" | tar -xf - -C "$RUNNER_TEMP/llvm23"
+          bindir=$(find "$RUNNER_TEMP/llvm23" -path '*/bin/clang' -printf '%h\n' -quit)
+          test -n "$bindir"
+          export PATH="$bindir:$PATH"
           clang --version | grep '23\.1\.7'
-          clang --version | head -1
+          clang --version | sed -n '1p'
           ld.lld --version
           clang --target=aarch64-none-elf -std=c11 -O2 -ffreestanding -fno-builtin -fno-stack-protector -fno-unwind-tables -fno-asynchronous-unwind-tables -fno-pic -fno-pie -fno-jump-tables -mgeneral-regs-only -mstrict-align -mcmodel=tiny -mbranch-protection=none -fno-zero-initialized-in-bss -Wall -Wextra -Werror -c device/firmware/selector/selector.c -o selector.o
           ld.lld -nostdlib -static --image-base=0x0 -Ttext=0x0 -e 0x0 -o selector.elf selector.o
