@@ -54,7 +54,7 @@ on:
       remote_login:
         description: "Enable macOS Remote Login (SSH) on every normal boot"
         type: boolean
-        default: false
+        default: true
       build_root_storage:
         description: "Also build root storage using the original seed"
         type: boolean

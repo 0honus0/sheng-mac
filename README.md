@@ -41,7 +41,7 @@ after one day. Enable `build_root_storage` only when a root image is needed.
 | 用户 | 上游新建实验账户时使用 `unixnu` | `username` 默认为 `honus`，须与原安装种子中的短用户名一致 |
 | 初始密码 | 上游 package.yml 未配置 `UNIXNU_LAB_PASSWORD` 时回退到公开值 `password` | 要求设置 `UNIXNU_LAB_PASSWORD`。无公开备用密码。已有 Data 继续使用原本机账户密码 |
 | 自动登录 | [初始化脚本](https://github.com/UniXNU/UniXNU-sheng/blob/main/scripts/prepare-macos-install.py) 创建新账户时指定自动登录 | 沿用原种子和已有账户设置。自动登录完成后，系统仍可能恢复先前的锁屏状态 |
-| 远程登录 | [上游启动策略](https://github.com/UniXNU/UniXNU-sheng/blob/main/package/BootWatchdogPolicy.c) 支持 `enable-jobs`，默认未请求开启 SSH | `remote_login` 默认关闭。勾选后在日常 macOS 项加入 `enable-jobs=com.openssh.sshd` |
+| 远程登录 | [上游启动策略](https://github.com/UniXNU/UniXNU-sheng/blob/main/package/BootWatchdogPolicy.c) 支持 `enable-jobs`，默认未请求开启 SSH | 本仓库默认勾选 `remote_login`，在日常 macOS 项加入 `enable-jobs=com.openssh.sshd`。取消勾选可沿用上游策略 |
 
 已有安装更新时，修改工作流用户名或 Secret 不会重设本机账户。SSH 使用获准远程登录的本机用户及其认证方式。Apple 账户、`ARTIFACT_PASSWORD` 和设备身份值各有独立用途。不要在文档、日志或提交中写入私有密码。
 
@@ -49,8 +49,8 @@ SSH 随日常入口的启动参数生效。只更换第一层引导、仅下载�
 
 ## Login workarounds for 26C5035r
 
-Select `remote_login` only on devices where SSH should start on every boot.
-The default is off. The sheng launch policy rewrites disabled.plist at boot
+`remote_login` is enabled by default in this workflow. Uncheck it to keep
+the upstream policy. The sheng launch policy rewrites disabled.plist at boot
 ([#110](https://github.com/UniXNU/UniXNU-sheng/pull/110),
 [#120](https://github.com/UniXNU/UniXNU-sheng/pull/120)). This option adds
 `enable-jobs=com.openssh.sshd` only to the daily macOS entry. Remove that
