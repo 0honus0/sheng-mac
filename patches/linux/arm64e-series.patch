@@ -1,0 +1,9 @@
+# Source: https://github.com/UniXNU/UniXNU/pull/460 by Chengdong-Yu (8ab55f1ae1581a51aece451c93f03a63fd152c31)
+# Resolve from the arm64e series directory like its other entries.
+--- a/profiles/arch/arm64e/patches/xnu/series
++++ b/profiles/arch/arm64e/patches/xnu/series
+@@ -98,3 +98,4 @@
+ ../../../../../patches/xnu-12377/shared-region-size.patch
+ ../../../../../patches/xnu-12377/vm-apple-protect-decrypt-err.patch
+ ../../../../../patches/xnu-12377/csops-entitlements-teamid.patch
++../../../../../patches/xnu-12377/arm64-lse-atomics-feature-guard.patch

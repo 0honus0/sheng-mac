@@ -52,6 +52,34 @@ jobs:
           repository: UniXNU/uefi-sheng
           ref: ${{ steps.refs.outputs.uefi_ref }}
           persist-credentials: false
+      - name: Apply only the Linux arm64e and LSE changes from UniXNU PR 460
+        working-directory: UniXNU
+        run: |
+          set -euo pipefail
+          lab="$GITHUB_WORKSPACE/downstream/patches/linux"
+          apply_once() {
+            if git apply --reverse --check "$1" 2>/dev/null; then
+              echo "Already present: $(basename "$1")"
+            else
+              git apply --check "$1"
+              git apply "$1"
+            fi
+          }
+          apply_once "$lab/arm64e-env.patch"
+          patch=arm64-lse-atomics-feature-guard.patch
+          series=profiles/arch/arm64e/patches/xnu/series
+          # The planner resolves each path relative to the series file.
+          if ! grep -Fxq "../../../../../patches/xnu-12377/$patch" "$series"; then
+            apply_once "$lab/arm64e-series.patch"
+          fi
+          if test -e "patches/xnu-12377/$patch"; then
+            cmp "$lab/$patch" "patches/xnu-12377/$patch"
+          else
+            cp "$lab/$patch" "patches/xnu-12377/$patch"
+          fi
+          test "$(grep -Fxc "../../../../../patches/xnu-12377/$patch" "$series")" -eq 1
+          python3 -m py_compile scripts/unixnu/kernel.py
+          git diff --stat
       - name: Stage matching multiboot patches and check configuration
         run: |
           for name in downstream device UniXNU NativeMetal uefi-sheng UniXNU/drivers/AppleKeyStoreState; do
@@ -188,6 +216,11 @@ jobs:
         with:
           key: ${{ steps.compiler.outputs.key }}
           path: /opt/unixnu-linux/llvm
+      - name: Check the arm64e target and LSE macro
+        run: |
+          cc="$UNIXNU_TOOLCHAIN/llvm/bin/clang"
+          "$cc" -target arm64e-apple-ios27.0 -mkernel -fptrauth-function-pointer-type-discrimination -dM -E -x c /dev/null > "$RUNNER_TEMP/arm64e-macros"
+          grep -E '^#define (__ARM_ARCH_8_2__|__ARM_FEATURE_ATOMICS|__arm64e__|__ARM_ARCH) ' "$RUNNER_TEMP/arm64e-macros"
       - name: Build XNU for macOS 27.3 and 16K sheng
         if: contains(github.event.head_commit.message, '[full]')
         working-directory: UniXNU
