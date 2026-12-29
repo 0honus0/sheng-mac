@@ -103,9 +103,12 @@ jobs:
           sed -i "s/'clang','-std=c11'/'clang','-std=c11','-D_GNU_SOURCE','-Duser_addr_t=uintptr_t','-Duser_ssize_t=int64_t'/g" device/scripts/check-boot-watchdog-policy.py
           (cd device && python3 scripts/check-boot-watchdog-policy.py)
       - name: Set up the official Linux host dependencies
+        timeout-minutes: 6
         run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y --no-install-recommends build-essential pkg-config ninja-build python3-dev libssl-dev zlib1g-dev libbsd-dev uuid-dev llvm-dev libclang-dev device-tree-compiler git patch flex bison bzip2 cpio rsync curl wget ca-certificates tcsh unifdef cmake clang lld mtools libtool automake autoconf libxml2-dev liblzma-dev libzstd-dev
+          set -euo pipefail
+          apt_opts=(-o Acquire::Retries=2 -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20 -o DPkg::Lock::Timeout=60)
+          sudo apt-get "${apt_opts[@]}" update -qq
+          sudo apt-get "${apt_opts[@]}" install -y --no-install-recommends build-essential pkg-config ninja-build python3-dev libssl-dev zlib1g-dev libbsd-dev uuid-dev llvm-dev libclang-dev device-tree-compiler git patch flex bison bzip2 cpio rsync curl wget ca-certificates tcsh unifdef cmake clang lld mtools libtool automake autoconf libxml2-dev liblzma-dev libzstd-dev
           python3 UniXNU/scripts/linux/setup-toolchain.py --check
       - name: Build selector and BootShim as a separate Linux control
         run: |
