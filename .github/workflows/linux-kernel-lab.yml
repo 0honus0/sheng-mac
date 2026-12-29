@@ -134,16 +134,60 @@ jobs:
         run: |
           test "${{ steps.probe.outputs.ok }}" = yes
           echo "Preflight only. No final XNU built in this quick check." >> "$GITHUB_STEP_SUMMARY"
-      - name: Build upstream XNU tools from source
+      - name: Stage the authenticated-null Clang patch in the Linux lab
+        working-directory: UniXNU/scripts/linux
+        id: compiler
+        run: |
+          set -euo pipefail
+          # cyjin-yl/UniXNU-tb371fc PR 36. Check both external inputs before use.
+          source_url=https://raw.githubusercontent.com/cyjin-yl/UniXNU-tb371fc/HEAD
+          curl -fsSL --retry 3 "$source_url/patches/llvm-ptrauth-authenticated-null.patch" -o auth-null.patch
+          curl -fsSL --retry 3 "$source_url/scripts/check_route_a_clang_authnull.py" -o auth-null-check.py
+          sha256sum -c - <<'SUMS'
+          ed12e7827da84202aaf612a7e42e3b835bc7404a7eef5f0e4d8ca0ce2692947f  auth-null.patch
+          c1fe79f338f34fd5f4c36f3df6a404d138a7ec4657795be6dbe45e28c27a5022  auth-null-check.py
+          SUMS
+          python3 - <<'PY'
+          from pathlib import Path
+          path = Path("setup-toolchain.py")
+          text = path.read_text()
+          line = "        run(['git', '-C', src, 'apply', HERE / 'llvm-xnu-builtin-type.patch'])"
+          if text.count(line) != 1:
+              raise SystemExit("Review upstream LLVM build before applying the lab patch")
+          text = text.replace(line, line + "\n" + line.replace("llvm-xnu-builtin-type.patch", "auth-null.patch"))
+          path.write_text(text)
+          PY
+          sed -i "s/'-DCMAKE_BUILD_TYPE=Release', '-DLLVM_ENABLE_ASSERTIONS=ON'/'-DCMAKE_BUILD_TYPE=Release', '-DCMAKE_CXX_FLAGS_RELEASE=-O1 -DNDEBUG', '-DLLVM_USE_LINKER=lld', '-DLLVM_ENABLE_ASSERTIONS=ON'/" setup-toolchain.py
+          grep -q -- '-DLLVM_USE_LINKER=lld' setup-toolchain.py
+          key=$({ sha256sum setup-toolchain.py llvm-xnu-builtin-type.patch auth-null.patch; clang --version; } | sha256sum | cut -d' ' -f1)
+          echo "key=linux-sheng-clang-ubuntu24-x64-$key" >> "$GITHUB_OUTPUT"
+          sudo install -d -o "$USER" "$UNIXNU_TOOLCHAIN"
+      - name: Restore only the matching lab compiler
+        id: cache
+        uses: actions/cache/restore@v5
+        with:
+          key: ${{ steps.compiler.outputs.key }}
+          path: /opt/unixnu-linux/llvm
+      - name: Build XNU tools and install Linux host wrappers
         if: contains(github.event.head_commit.message, '[full]')
         run: |
           set -o pipefail
-          # Only change compiler optimization of the Linux-hosted clang executable.
-          # Keep target flags, host LLVM revision, and XNU builtins from UniXNU.
-          sed -i "s/'-DCMAKE_BUILD_TYPE=Release', '-DLLVM_ENABLE_ASSERTIONS=ON'/'-DCMAKE_BUILD_TYPE=Release', '-DCMAKE_CXX_FLAGS_RELEASE=-O1 -DNDEBUG', '-DLLVM_USE_LINKER=lld', '-DLLVM_ENABLE_ASSERTIONS=ON'/" UniXNU/scripts/linux/setup-toolchain.py
           sudo env NINJA_STATUS="[%f/%t %e] " python3 UniXNU/scripts/linux/setup-toolchain.py "$UNIXNU_TOOLCHAIN" --jobs "$(nproc)" 2>&1 | tee "$RUNNER_TEMP/toolchain.log" | awk '/^\+ |[Ee]rror:|FAILED|^\[[0-9]+00\//{print;fflush()}' || { tail -n 32 "$RUNNER_TEMP/toolchain.log" | cut -c1-240; exit 1; }
           echo "Linux cross-toolchain installed" >> "$GITHUB_STEP_SUMMARY"
           df -h .
+      - name: Validate arm64e signed-null and standard nullable code generation
+        run: |
+          set -euo pipefail
+          cc="$UNIXNU_TOOLCHAIN/llvm/bin/clang"
+          "$cc" --version
+          python3 UniXNU/scripts/linux/auth-null-check.py --compiler "$cc" --resource-dir "$("$cc" -print-resource-dir)" --out "$RUNNER_TEMP/auth-null" | tee "$RUNNER_TEMP/auth-null.log"
+          tail -n 1 "$RUNNER_TEMP/auth-null.log" >> "$GITHUB_STEP_SUMMARY"
+      - name: Save validated Clang before the full XNU build
+        if: steps.cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v5
+        with:
+          key: ${{ steps.compiler.outputs.key }}
+          path: /opt/unixnu-linux/llvm
       - name: Build XNU for macOS 27.3 and 16K sheng
         if: contains(github.event.head_commit.message, '[full]')
         working-directory: UniXNU
