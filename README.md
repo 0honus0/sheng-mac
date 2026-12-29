@@ -23,7 +23,7 @@ It targets the existing 16 KiB installation and its original Data identity.
 这一步不需要安装种子，也不生成完整 XNU、UEFI 或可刷镜像。不同 LLVM 版本可能产生不同字节。
 正式构建使用下方 macOS 工作流。请单独保存原始安装凭据，勿为当前设备重新生成种子。
 
-[Run Build sheng macOS](https://github.com/0honus0/sheng-mac/actions/workflows/multiboot.yml)
+[Run Build sheng macOS](https://github.com/0honus0/sheng-mac/actions/workflows/macos.yml)
 on `main`. Leave `version` empty to follow the latest [UniXNU-sheng main](https://github.com/UniXNU/UniXNU-sheng/tree/main).
 To defer an upstream update or reproduce a build, explicitly enter a trusted
 branch, tag or full commit. Each run uses the companion revisions from the
@@ -39,7 +39,7 @@ after one day. Enable `build_root_storage` only when a root image is needed.
 ## 从 kShimC 进入 macOS
 
 第一层三系统菜单由 sheng-boot 维护。第二层使用 [uefi-sheng 的 BootShim](https://github.com/UniXNU/uefi-sheng/blob/sheng/BootShim/BootShim.S)
-和 UEFI 固件。构建从 `multiboot-uefi` 包导出 `uefi-payload.bin`，供 kShimC 的 MacOS 项加载。
+和 UEFI 固件。从 `macos-uefi-16k-12gb` 制品解压 `macos-uefi.7z`，取出 `uefi-payload.bin`，供 kShimC 的 MacOS 项加载。
 固件保留共享 ESP 读取适配，macOS 存储驱动使用单独的 `macos` 分区。无需旧选择器或 Debian 的未签名 EFI 启动设置。
 
 第二层由 [设备配置](https://github.com/UniXNU/UniXNU-sheng/blob/main/board.toml) 和
@@ -57,7 +57,7 @@ after one day. Enable `build_root_storage` only when a root image is needed.
 
 ## 账户、自动登录和 SSH
 
-| 设置 | [UniXNU-sheng 上游打包](https://github.com/UniXNU/UniXNU-sheng/blob/main/.github/workflows/package.yml) | [本仓库更新工作流](.github/workflows/multiboot.yml) |
+| 设置 | [UniXNU-sheng 上游打包](https://github.com/UniXNU/UniXNU-sheng/blob/main/.github/workflows/package.yml) | [本仓库更新工作流](.github/workflows/macos.yml) |
 | --- | --- | --- |
 | 用户 | 上游新建实验账户时使用 `unixnu` | `username` 默认为 `honus`，须与原安装种子中的短用户名一致 |
 | 初始密码 | 上游 package.yml 未配置 `UNIXNU_LAB_PASSWORD` 时回退到公开值 `password` | 要求设置 `UNIXNU_LAB_PASSWORD`。无公开备用密码。已有 Data 继续使用原本机账户密码 |
