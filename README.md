@@ -3,6 +3,24 @@
 This branch maintains the Xiaomi Pad 6S Pro 12 GB macOS 27.3 update workflow.
 It targets the existing 16 KiB installation and its original Data identity.
 
+## 上游与本仓库的维护范围
+
+每次构建默认从 [UniXNU/UniXNU-sheng 的 main](https://github.com/UniXNU/UniXNU-sheng/tree/main)
+取最新源码。需要临时复现或推迟升级时可手填 `version`，下次留空仍跟随主分支。
+本仓库保留增量补丁、引导所需的额外文件、工作流和测试。遇到冲突会停止，
+待更新补丁后重建。新菜单单独由 [sheng-boot](https://github.com/0honus0/sheng-boot) 维护。
+
+| 来源 | 如何选取 |
+| --- | --- |
+| [UniXNU](https://github.com/UniXNU/UniXNU)、[NativeMetal](https://github.com/UniXNU/NativeMetal)、[uefi-sheng](https://github.com/UniXNU/uefi-sheng) | 跟随本次上游设备仓库的 `configs/companion-pins.toml` |
+| [AppleKeyStoreState](https://github.com/UniXNU/AppleKeyStoreState) | 跟随本次 UniXNU 的子模块 |
+| 安装身份与系统版本 | 沿用现有加密种子和 Data。源码更新不自动升级已安装的系统 |
+
+[Linux 快检](https://github.com/0honus0/sheng-mac/actions/workflows/linux-check.yml) 使用 Ubuntu 自带的工具链，
+检查补丁、内核构建输入和启动策略，编译选择器与 BootShim，记录工具链版本和文件摘要。
+这一步不需要安装种子，也不生成完整 XNU、UEFI 或可刷镜像。不同 LLVM 版本可能产生不同字节。
+正式构建使用下方 macOS 工作流。请单独保存原始安装凭据，勿为当前设备重新生成种子。
+
 [Run Build sheng macOS](https://github.com/0honus0/sheng-mac/actions/workflows/multiboot.yml)
 on `main`. Leave `version` empty to follow the latest [UniXNU-sheng main](https://github.com/UniXNU/UniXNU-sheng/tree/main).
 To defer an upstream update or reproduce a build, explicitly enter a trusted
