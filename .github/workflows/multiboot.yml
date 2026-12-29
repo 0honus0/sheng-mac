@@ -47,10 +47,6 @@ on:
         type: string
         required: true
         default: "honus"
-      menu_timeout:
-        description: "Menu timeout in seconds"
-        type: string
-        default: "15"
       remote_login:
         description: "Enable macOS Remote Login (SSH) on every normal boot"
         type: boolean
@@ -89,11 +85,8 @@ jobs:
           persist-credentials: false
       - name: Stage downstream files and resolve companion revisions
         id: refs
-        env:
-          MENU_TIMEOUT: ${{ inputs.menu_timeout }}
         run: |
           [[ "$UNIXNU_LAB_USER" =~ ^[a-z][a-z0-9_]{0,30}$ ]] || exit 1
-          [[ "$MENU_TIMEOUT" =~ ^[1-9][0-9]*$ ]] || exit 1
           python3 downstream/scripts/prepare.py
           python3 -m unittest discover -s downstream/tests
       - uses: actions/checkout@v6
@@ -137,7 +130,7 @@ jobs:
           done
           echo "AppleKeyStoreState $aks" >> "$GITHUB_STEP_SUMMARY"
 
-      - name: apply multiboot UEFI and ShengUfs patches
+      - name: Prepare macOS storage and diagnostic path
         run: |
           python3 - <<'PY'
           import os
@@ -146,10 +139,8 @@ jobs:
           src = path.read_text()
           path.write_text(src.replace('/Users/unixnu/', '/Users/' + os.environ['UNIXNU_LAB_USER'] + '/'))
           PY
-          python3 device/scripts/patch-uefi-multiboot.py \
-            --unixnu UniXNU \
-            --uefi uefi-sheng \
-            --device device \
+          python3 downstream/overlay/scripts/patch-uefi-multiboot.py \
+            --storage-only --uefi uefi-sheng --device device \
             --macos-part "${{ inputs.macos_part_label }}"
 
       - name: Restore and validate the fixed release seed
@@ -222,8 +213,7 @@ jobs:
         if: ${{ !inputs.check_only }}
         working-directory: device
         env:
-          # The Debian EFI stub on this tablet is unsigned.
-          UNIXNU_FIRMWARE_DEFINES: ENABLE_SECUREBOOT=0,SHENG_BOOT_GUARD=1
+          # kShimC starts Debian directly. Use the upstream macOS firmware defaults.
           UNIXNU_UNIQUE_CHIP_ID: ${{ secrets.UNIXNU_UNIQUE_CHIP_ID }}
           UNIXNU_LAB_PASSWORD: ${{ secrets.UNIXNU_LAB_PASSWORD }}
           UNIXNU_DATA_GIB: ${{ inputs.data_size_gib }}
@@ -283,96 +273,24 @@ jobs:
                   raise SystemExit('Refusing to replace the original installation seed')
           PY
 
-      - name: build selector, BootShim+FD, and stage ESP bundle
+      - name: Build the macOS BootShim + FD and stage the upstream ESP menu
         if: ${{ !inputs.check_only }}
         env:
           REMOTE_LOGIN: ${{ inputs.remote_login }}
-          MENU_TIMEOUT: ${{ inputs.menu_timeout }}
           RAM_TARGET: ${{ inputs.ram }}
         run: |
           mkdir -p multiboot-uefi esp-bundle
 
-          # 1. Build bare-metal AArch64 pre-UEFI selector (zero relocations, no FP/SIMD)
-          "$TOOLCHAIN_DIR/clang" --target=aarch64-none-elf -std=c11 -O2 -ffreestanding -fno-builtin \
-            -fno-stack-protector -fno-unwind-tables -fno-asynchronous-unwind-tables -fno-pic -fno-pie \
-            -fno-jump-tables -mgeneral-regs-only -mstrict-align -mcmodel=tiny -mbranch-protection=none \
-            -fno-zero-initialized-in-bss -Wall -Wextra -Werror \
-            -c device/firmware/selector/selector.c -o multiboot-uefi/selector.o
-          "$TOOLCHAIN_DIR/ld.lld" -nostdlib -static --image-base=0x0 -Ttext=0x0 -e 0x0 \
-            multiboot-uefi/selector.o -o multiboot-uefi/selector.elf
-          "$TOOLCHAIN_DIR/llvm-objcopy" -O binary -j .text \
-            multiboot-uefi/selector.elf multiboot-uefi/selector.bin
-          rm -f multiboot-uefi/selector.o multiboot-uefi/selector.elf
-
-          # 2. Build BootShim + SILICIUM_UEFI.fd -> uefi-payload.bin
+          # kShimC loads BootShim + FD as a FreeExec payload.
           FD_PATH=$(find uefi-sheng/Build/shengPkg -name SILICIUM_UEFI.fd | head -n 1)
           [ -f "$FD_PATH" ] || { echo "SILICIUM_UEFI.fd not found" >&2; exit 1; }
-          "$TOOLCHAIN_DIR/clang" --target=aarch64-linux-gnu -c uefi-sheng/BootShim/BootShim.S \
-            -o multiboot-uefi/BootShim.elf -DREQUIRES_KERNEL_HEADER=1 -DFD_BASE=0xA7100000 -DFD_SIZE=0x300000
-          "$TOOLCHAIN_DIR/llvm-objcopy" -O binary multiboot-uefi/BootShim.elf multiboot-uefi/BootShim.bin
-          cat multiboot-uefi/BootShim.bin "$FD_PATH" > multiboot-uefi/uefi-payload.bin
+          PATH="$TOOLCHAIN_DIR:$PATH" PYTHONPATH=UniXNU/scripts python3 downstream/scripts/bootshim.py \
+            --uefi uefi-sheng --fd "$FD_PATH" --out multiboot-uefi
           cp "$FD_PATH" multiboot-uefi/SILICIUM_UEFI.fd
-          cp device/scripts/pack-multiboot.py multiboot-uefi/pack-multiboot.py
           cp "$WORK_DIR/boot/boot-${RAM_TARGET}.img" multiboot-uefi/
-          rm -f multiboot-uefi/BootShim.elf multiboot-uefi/BootShim.bin
 
-          # 3. Extract /EFI/UniXNU from payload.img and append HyperOS / Fastboot / Linux / Windows 11 entries
           mcopy -s -i "$WORK_DIR/payload/payload.img" ::/EFI esp-bundle/
-          python3 - <<'PY'
-          import os, re
-          from pathlib import Path
-
-          toml_path = Path('esp-bundle/EFI/UniXNU/unixnu.toml')
-          text = toml_path.read_text(encoding='utf-8')
-          timeout = int(os.environ['MENU_TIMEOUT'])
-          text = re.sub(r'(?m)^timeout\s*=\s*\d+', f'timeout = {timeout}', text, count=1)
-
-          multiboot_entries = r"""
-          [[entry]]
-          id = "android"
-          title = "HyperOS (Android)"
-          type = "action"
-          action = "android"
-
-          [[entry]]
-          id = "fastboot"
-          title = "Fastboot"
-          type = "action"
-          action = "fastboot"
-
-          [[entry]]
-          id = "debian"
-          title = "Debian 13"
-          type = "linux"
-          path = "/EFI/Debian/Image"
-          dtb = "/EFI/Debian/sm8550-xiaomi-sheng.dtb"
-          args = "root=PARTLABEL=debian rootwait"
-
-          # Optional Windows 11 ARM64 entry (requires WOA SM8550 ACPI + drivers on ESP/win):
-          # [[entry]]
-          # id = "windows"
-          # title = "Windows 11 ARM64"
-          # type = "efi"
-          # path = "\\EFI\\Microsoft\\Boot\\bootmgfw.efi"
-          """
-          if 'action = "android"' not in text:
-              text = text.rstrip() + "\n" + "\n".join(line.lstrip() for line in multiboot_entries.strip().splitlines()) + "\n"
-          import tomllib
-          header, *blocks = re.split(r'(?m)^\[\[entry\]\]', text)
-          entries = {tomllib.loads(b)['id']: b for b in blocks}
-          if os.environ['REMOTE_LOGIN'] == 'true':
-              from downstream.scripts.ssh_boot import enable_ssh
-              entries['xnu'] = enable_ssh(entries['xnu'])
-          header = header.replace('default = "xnu"', 'default = "android"')
-          order = ['android', 'xnu', 'debian', 'fastboot', 'reset', 'shutdown']
-          text = header + ''.join('[[entry]]' + entries[key].rstrip() + '\n' for key in order)
-          cfg = tomllib.loads(text)
-          if cfg['boot']['default'] != 'android' or 'data-reset=' in text or cfg['boot']['timeout'] != timeout:
-              raise SystemExit('Unsafe update menu')
-          print('Update menu verified:', order, timeout)
-          toml_path.write_text(text, encoding='utf-8', newline='\n')
-          print("Updated ESP unixnu.toml with HyperOS and Fastboot actions")
-          PY
+          python3 downstream/scripts/ssh_boot.py esp-bundle/EFI/UniXNU/unixnu.toml "$REMOTE_LOGIN"
           # For installation in the active user session, outside EFI and the Data seed.
           mkdir -p esp-bundle/maintenance
           cp downstream/scripts/widget-recovery.sh esp-bundle/maintenance/
@@ -387,7 +305,7 @@ jobs:
             7zz t -p"$ARTIFACT_PASSWORD" "$dir.7z" >/dev/null
           done
 
-      - name: multiboot UEFI and selector
+      - name: macOS UEFI payload for sheng-boot
         if: ${{ !inputs.check_only }}
         uses: actions/upload-artifact@v7
         with:

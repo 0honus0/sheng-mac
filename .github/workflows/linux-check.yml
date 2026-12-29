@@ -59,7 +59,7 @@ jobs:
           repository: UniXNU/uefi-sheng
           ref: ${{ steps.refs.outputs.uefi_ref }}
           persist-credentials: false
-      - name: Verify sources and apply the multiboot patches
+      - name: Verify sources and check macOS storage integration
         run: |
           test "$(git -C UniXNU rev-parse HEAD)" = "${{ steps.refs.outputs.unixnu_ref }}"
           test "$(git -C NativeMetal rev-parse HEAD)" = "${{ steps.refs.outputs.nativemetal_ref }}"
@@ -71,8 +71,8 @@ jobs:
           done
           echo "NATIVE_METAL_DIR=$PWD/NativeMetal" >> "$GITHUB_ENV"
           echo "UNIXNU_NATIVEMETAL_DIR=$PWD/NativeMetal" >> "$GITHUB_ENV"
-          python3 device/scripts/patch-uefi-multiboot.py \
-            --unixnu UniXNU --uefi uefi-sheng --device device --macos-part macos
+          python3 downstream/overlay/scripts/patch-uefi-multiboot.py \
+            --storage-only --uefi uefi-sheng --device device --macos-part macos
 
       - name: Run the upstream kernel input checks for macOS 27
         working-directory: UniXNU
@@ -94,10 +94,9 @@ jobs:
               print(f"\nKernel inputs checked for {len(ctx.component_specs)} components.", file=summary)
           PY
 
-      - name: Run boot flag and launch policy host tests
+      - name: Run launch policy host tests
         working-directory: device
         run: |
-          make -C firmware/selector test CC=clang
           # The Darwin syscall stand-ins need these types and glibc declarations on Linux.
           # Scope the definitions to this host test, leaving device sources untouched.
           export HOST_CLANG="$(command -v clang)"
@@ -110,22 +109,12 @@ jobs:
           PATH="$RUNNER_TEMP/host-test:$PATH" python3 scripts/check-boot-watchdog-policy.py
           jq -e '.passed == true' build/cpu-desktop/watchdog-policy/report.json
 
-      - name: Install the Ubuntu linker
+      - name: Build and hash the macOS BootShim
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y --no-install-recommends lld llvm
-
-      - name: Build and hash selector and BootShim
-        run: |
+          sudo apt-get install -y --no-install-recommends llvm
           clang --version | sed -n '1p' | tee -a "$GITHUB_STEP_SUMMARY"
-          ld.lld --version | tee -a "$GITHUB_STEP_SUMMARY"
-          make -C device/firmware/selector all AARCH64_CC="clang --target=aarch64-none-elf" \
-            AARCH64_LD="ld.lld --image-base=0x0" AARCH64_OBJCOPY=llvm-objcopy AARCH64_OBJDUMP=llvm-objdump
-          cp device/firmware/selector/build/selector.bin .
-          clang --target=aarch64-linux-gnu -c uefi-sheng/BootShim/BootShim.S \
-            -o BootShim.elf -DREQUIRES_KERNEL_HEADER=1 -DFD_BASE=0xA7100000 -DFD_SIZE=0x300000
-          llvm-objcopy -O binary BootShim.elf BootShim.bin
-          test -s selector.bin
+          PYTHONPATH=UniXNU/scripts python3 downstream/scripts/bootshim.py --uefi uefi-sheng --out .
           test -s BootShim.bin
-          wc -c selector.bin BootShim.bin | tee -a "$GITHUB_STEP_SUMMARY"
-          sha256sum selector.bin BootShim.bin | tee -a "$GITHUB_STEP_SUMMARY"
+          wc -c BootShim.bin | tee -a "$GITHUB_STEP_SUMMARY"
+          sha256sum BootShim.bin | tee -a "$GITHUB_STEP_SUMMARY"

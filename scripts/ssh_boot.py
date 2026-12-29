@@ -1,5 +1,7 @@
-"""Opt in to sheng's launchd override on the normal macOS entry only."""
+"""Preserve the upstream macOS menu and optionally enable SSH on normal boots."""
+from pathlib import Path
 import re
+import sys
 import tomllib
 
 
@@ -33,3 +35,42 @@ def enable_ssh(block):
     if tomllib.loads(result) != dict(entry, args=updated):
         raise ValueError("Unexpected TOML format")
     return result
+
+
+def configure_menu(text, remote_login):
+    original = tomllib.loads(text)
+    entries = original["entry"]
+    if original["boot"]["default"] != "xnu" or [e["id"] for e in entries] != [
+        "xnu", "install", "reset", "shutdown"
+    ]:
+        raise ValueError("Review upstream macOS menu changes")
+    daily, install, restart, shutdown = entries
+    if daily["type"] != "xnu" or "data-reset" in daily["args"] or "confirm_args" in daily:
+        raise ValueError("Unsafe default boot entry")
+    if not (install.get("confirm", "").strip() and install.get("confirm_titles")
+            and len(install["confirm_titles"]) == len(install["confirm_args"])
+            and "data-reset" not in install["args"]
+            and (restart.get("action"), shutdown.get("action")) == ("reset", "shutdown")):
+        raise ValueError("Review upstream Data confirmation and power actions")
+    if not remote_login:
+        return text
+    # Keep upstream titles, timeout, confirmation and all other entries byte-for-byte.
+    blocks = text.split("[[entry]]", 2)
+    blocks[1] = enable_ssh(blocks[1])
+    result = "[[entry]]".join(blocks)
+    daily["args"] = tomllib.loads(blocks[1])["args"]
+    if tomllib.loads(result) != original:
+        raise ValueError("Unexpected change outside the daily boot arguments")
+    return result
+
+
+if __name__ == "__main__":
+    path, flag = sys.argv[1:]
+    if flag not in ("true", "false"):
+        raise SystemExit("Expected true or false for remote_login")
+    menu = Path(path)
+    text = menu.read_bytes().decode("utf-8")
+    result = configure_menu(text, flag == "true")
+    if result != text:
+        menu.write_bytes(result.encode("utf-8"))
+    print("Verified upstream macOS menu, timeout", tomllib.loads(result)["boot"]["timeout"])
