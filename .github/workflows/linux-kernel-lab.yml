@@ -279,10 +279,13 @@ jobs:
           prefix=$(brew --prefix llvm)
           test "$prefix/bin/llvm-objcopy" -ef "$(command -v llvm-objcopy)"
           "$prefix/bin/llvm-objcopy" --version
+      - name: Generate Linux HID headers from the selected IOHIDFamily
+        run: python3 downstream/scripts/linux-hid-headers.py
       - name: Build XNU for macOS 27.3 and 16K sheng
         if: contains(github.event.head_commit.message, '[full]')
         working-directory: UniXNU
         run: |
+          export CPLUS_INCLUDE_PATH="$SHENG_HID_INCLUDES"
           ./unixnu build kernel -D ../device --os macos-27
           python3 ../downstream/scripts/linux-kernel-facts.py
       - name: Report bounded failures
