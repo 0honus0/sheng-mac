@@ -1,5 +1,13 @@
 name: Reuse macOS runtime for Linux XNU
 on:
+  workflow_call:
+    inputs:
+      current_build:
+        type: boolean
+        required: true
+    secrets:
+      ARTIFACT_PASSWORD:
+        required: true
   push:
     branches: [lab/linux-kernel-20261229]
 permissions:
@@ -7,7 +15,7 @@ permissions:
   actions: read
 jobs:
   package:
-    if: startsWith(github.event.head_commit.message, '[repack-linux] ')
+    if: inputs.current_build || startsWith(github.event.head_commit.message, '[repack-linux] ')
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     steps:
@@ -16,6 +24,7 @@ jobs:
           path: downstream
           persist-credentials: false
       - name: Verify the paired Linux run in this repository
+        if: "!inputs.current_build"
         id: source
         env:
           GH_TOKEN: ${{ github.token }}
@@ -42,12 +51,12 @@ jobs:
         with:
           name: paired-offline-xnu
           github-token: ${{ github.token }}
-          run-id: ${{ steps.source.outputs.id }}
+          run-id: ${{ steps.source.outputs.id || github.run_id }}
       - name: Verify Linux build records and resolve the matching device revision
         id: linux
         env:
           ARTIFACT_PASSWORD: ${{ secrets.ARTIFACT_PASSWORD }}
-          REVISION: ${{ steps.source.outputs.revision }}
+          REVISION: ${{ steps.source.outputs.revision || github.sha }}
         run: |
           set -eu
           seven=$(command -v 7zz || command -v 7z)

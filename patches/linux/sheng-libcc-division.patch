@@ -1,7 +1,8 @@
 # Build the unsigned division builtins used by Sheng AudioProbe from the same LLVM checkout.
+# Match compiler-rt/cmake/Modules/CompilerRTDarwinUtils.cmake for private cc_kext builtins.
 --- a/scripts/linux/prepare-xnu.py
 +++ b/scripts/linux/prepare-xnu.py
-@@ -103,39 +103,42 @@
+@@ -103,39 +103,43 @@
                      ['-C', directory, 'checkout', '-q', 'FETCH_HEAD']):
          subprocess.run(['git', *map(str, command)], check=True)
  
@@ -18,7 +19,7 @@
      triple = f'{arch}-apple-ios{version}'
      stamp = out.with_name(out.name + '.target')
 -    if out.is_file() and stamp.is_file() and stamp.read_text().strip() == triple:
-+    stamp_value = f'{triple} {LLVM_COMMIT} udivti3 udivmodti4'
++    stamp_value = f'{triple} {LLVM_COMMIT} udivti3 udivmodti4 hidden'
 +    if out.is_file() and stamp.is_file() and stamp.read_text().strip() == stamp_value:
          return
      src = ROOT / '.cache/linux'
@@ -37,6 +38,7 @@
 +        group = 'builtins' if name in builtins else 'profile'
          subprocess.run(['xcrun', 'clang', '-target', triple, '-arch', arch, '-isysroot', FAKEROOT,
                          '-mkernel', '-DKERNEL_USE', '-O3', '-fPIC', '-w',
++                        *(['-fvisibility=hidden', '-DVISIBILITY_HIDDEN'] if name in builtins else []),
                          '-I', rt / 'include', '-I', FAKEROOT / 'System/Library/Frameworks/Kernel.framework/Headers',
                          '-idirafter', src / 'Libc/include', '-idirafter', XNU / 'libsyscall/wrappers',
 -                        '-c', rt / f'lib/profile/{name}.c', '-o', objects / f'{name}.o'], check=True)

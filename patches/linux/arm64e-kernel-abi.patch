@@ -1,0 +1,132 @@
+# Darwin kernel mode: https://github.com/swiftlang/llvm-project/blob/521dbf44cdd85c3878900daeeb92061319abde26/clang/lib/Driver/ToolChains/Darwin.cpp#L3697-L3709
+# Forward the mode to both compiler and assembler. Keep ordinary arm64e objects in user mode.
+diff --git a/clang/include/clang/Basic/CodeGenOptions.def b/clang/include/clang/Basic/CodeGenOptions.def
+--- a/clang/include/clang/Basic/CodeGenOptions.def
++++ b/clang/include/clang/Basic/CodeGenOptions.def
+@@ -257,6 +257,7 @@
+   /// If -fpcc-struct-return or -freg-struct-return is specified.
+ ENUM_CODEGENOPT(StructReturnConvention, StructReturnConventionKind, 2, SRCK_Default, Benign)
+
++CODEGENOPT(PtrAuthKernelABI  , 1, 0, Benign)
+ CODEGENOPT(RelaxAll          , 1, 0, Benign) ///< Relax all machine code instructions.
+ CODEGENOPT(RelaxedAliasing   , 1, 0, Benign) ///< Set when -fno-strict-aliasing is enabled.
+ CODEGENOPT(PointerTBAA       , 1, 1, Benign) ///< Whether or not to use distinct TBAA tags for pointers.
+diff --git a/clang/include/clang/Options/Options.td b/clang/include/clang/Options/Options.td
+--- a/clang/include/clang/Options/Options.td
++++ b/clang/include/clang/Options/Options.td
+@@ -5126,6 +5126,10 @@
+   OptInCC1FFlag<"ptrauth-vtt-vtable-pointer-discrimination", "Apply the same vtable pointer discrimination scheme to VTT entries as to object vtable pointers">;
+ defm ptrauth_type_info_vtable_pointer_discrimination :
+   OptInCC1FFlag<"ptrauth-type-info-vtable-pointer-discrimination", "Enable type and address discrimination of vtable pointer of std::type_info">;
++def fptrauth_kernel_abi_version : Flag<["-"], "fptrauth-kernel-abi-version">,
++  Visibility<[CC1Option, CC1AsOption]>,
++  HelpText<"Use the Darwin arm64e kernel pointer authentication ABI">,
++  MarshallingInfoFlag<CodeGenOpts<"PtrAuthKernelABI">>;
+ defm ptrauth_function_pointer_type_discrimination : OptInCC1FFlag<"ptrauth-function-pointer-type-discrimination",
+   "Enable type discrimination on C function pointers">;
+ defm ptrauth_indirect_gotos : OptInCC1FFlag<"ptrauth-indirect-gotos",
+diff --git a/clang/lib/Driver/ToolChains/Darwin.cpp b/clang/lib/Driver/ToolChains/Darwin.cpp
+--- a/clang/lib/Driver/ToolChains/Darwin.cpp
++++ b/clang/lib/Driver/ToolChains/Darwin.cpp
+@@ -3489,6 +3489,14 @@
+   // On arm64e, we enable all the features required for the Darwin userspace
+   // ABI
+   if (getTriple().isArm64e()) {
++    // Match the Darwin kernel's function pointer signing default.
++    if (DriverArgs.hasArg(options::OPT_mkernel, options::OPT_fapple_kext)) {
++      if (!DriverArgs.hasArg(
++              options::OPT_fptrauth_function_pointer_type_discrimination,
++              options::OPT_fno_ptrauth_function_pointer_type_discrimination))
++        CC1Args.push_back("-fptrauth-function-pointer-type-discrimination");
++    }
++
+     // Core platform ABI
+     if (!DriverArgs.hasArg(options::OPT_fptrauth_calls,
+                            options::OPT_fno_ptrauth_calls))
+@@ -3645,6 +3653,11 @@
+
+ void Darwin::addClangCC1ASTargetOptions(
+     const llvm::opt::ArgList &Args, llvm::opt::ArgStringList &CC1ASArgs) const {
++  // This hook is shared by cc1 and cc1as. XNU links both C/C++ and .S.
++  if (getTriple().isArm64e() &&
++      Args.hasArg(options::OPT_mkernel, options::OPT_fapple_kext))
++    CC1ASArgs.push_back("-fptrauth-kernel-abi-version");
++
+   if (TargetVariantTriple) {
+     CC1ASArgs.push_back("-darwin-target-variant-triple");
+     CC1ASArgs.push_back(Args.MakeArgString(TargetVariantTriple->getTriple()));
+diff --git a/clang/lib/CodeGen/BackendUtil.cpp b/clang/lib/CodeGen/BackendUtil.cpp
+--- a/clang/lib/CodeGen/BackendUtil.cpp
++++ b/clang/lib/CodeGen/BackendUtil.cpp
+@@ -501,6 +501,7 @@
+       CodeGenOpts.getCompressDebugSections();
+   if (CodeGenOpts.OutputAsmVariant != 3) // 3 (default): not specified
+     Options.MCOptions.OutputAsmVariant = CodeGenOpts.OutputAsmVariant;
++  Options.MCOptions.PtrAuthKernelABI = CodeGenOpts.PtrAuthKernelABI;
+   Options.MCOptions.ABIName = TargetOpts.ABI;
+   for (const auto &Entry : HSOpts.UserEntries)
+     if (!Entry.IsFramework &&
+diff --git a/clang/tools/driver/cc1as_main.cpp b/clang/tools/driver/cc1as_main.cpp
+--- a/clang/tools/driver/cc1as_main.cpp
++++ b/clang/tools/driver/cc1as_main.cpp
+@@ -142,6 +142,7 @@
+
+   LLVM_PREFERRED_TYPE(bool)
+   unsigned RelaxAll : 1;
++  bool PtrAuthKernelABI = false;
+   LLVM_PREFERRED_TYPE(bool)
+   unsigned NoExecStack : 1;
+   LLVM_PREFERRED_TYPE(bool)
+@@ -363,6 +364,7 @@
+
+   // Assemble Options
+   Opts.RelaxAll = Args.hasArg(OPT_mrelax_all);
++  Opts.PtrAuthKernelABI = Args.hasArg(OPT_fptrauth_kernel_abi_version);
+   Opts.NoExecStack = Args.hasArg(OPT_mno_exec_stack);
+   Opts.FatalWarnings = Args.hasArg(OPT_massembler_fatal_warnings);
+   Opts.NoWarn = Args.hasArg(OPT_massembler_no_warn);
+@@ -465,6 +467,7 @@
+
+   MCTargetOptions MCOptions;
+   MCOptions.MCRelaxAll = Opts.RelaxAll;
++  MCOptions.PtrAuthKernelABI = Opts.PtrAuthKernelABI;
+   MCOptions.EmitDwarfUnwind = Opts.EmitDwarfUnwind;
+   MCOptions.EmitCompactUnwindNonCanonical = Opts.EmitCompactUnwindNonCanonical;
+   MCOptions.EmitSFrameUnwind = Opts.EmitSFrameUnwind;
+diff --git a/llvm/include/llvm/MC/MCTargetOptions.h b/llvm/include/llvm/MC/MCTargetOptions.h
+--- a/llvm/include/llvm/MC/MCTargetOptions.h
++++ b/llvm/include/llvm/MC/MCTargetOptions.h
+@@ -65,6 +65,9 @@
+   bool Crel = false;
+
+   bool ImplicitMapSyms = false;
++
++  // Applies only to Mach-O arm64e objects.
++  bool PtrAuthKernelABI = false;
+
+   // If true, prefer R_X86_64_[REX_]GOTPCRELX to R_X86_64_GOTPCREL on x86-64
+   // ELF.
+diff --git a/llvm/lib/MC/MachObjectWriter.cpp b/llvm/lib/MC/MachObjectWriter.cpp
+--- a/llvm/lib/MC/MachObjectWriter.cpp
++++ b/llvm/lib/MC/MachObjectWriter.cpp
+@@ -22,6 +22,7 @@
+ #include "llvm/MC/MCSectionMachO.h"
+ #include "llvm/MC/MCSymbol.h"
+ #include "llvm/MC/MCSymbolMachO.h"
++#include "llvm/MC/MCTargetOptions.h"
+ #include "llvm/MC/MCValue.h"
+ #include "llvm/Support/Alignment.h"
+ #include "llvm/Support/Casting.h"
+@@ -190,10 +191,10 @@
+
+   // Promote arm64e subtypes to always be ptrauth-ABI-versioned, at version 0.
+   // We never need to emit unversioned binaries.
+-  // And we don't support arbitrary ABI versions (or the kernel flag) yet.
+   if (TargetObjectWriter->getCPUType() == MachO::CPU_TYPE_ARM64 &&
+       Cpusubtype == MachO::CPU_SUBTYPE_ARM64E)
+     Cpusubtype = MachO::CPU_SUBTYPE_ARM64E_WITH_PTRAUTH_VERSION(
+-        /*PtrAuthABIVersion=*/0, /*PtrAuthKernelABIVersion=*/false);
++        /*PtrAuthABIVersion=*/0,
++        Asm->getContext().getTargetOptions().PtrAuthKernelABI);
+
+   W.write<uint32_t>(Cpusubtype);

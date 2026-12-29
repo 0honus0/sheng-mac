@@ -4,6 +4,7 @@ on:
     branches: [lab/linux-kernel-20261229]
 permissions:
   contents: read
+  actions: read
 
 jobs:
   kernel:
@@ -176,7 +177,7 @@ jobs:
         run: |
           test "${{ steps.probe.outputs.ok }}" = yes
           echo "Preflight only. No final XNU built in this quick check." >> "$GITHUB_STEP_SUMMARY"
-      - name: Stage the authenticated-null Clang patch in the Linux lab
+      - name: Stage the authenticated-null and Darwin kernel ABI Clang patches
         working-directory: UniXNU/scripts/linux
         id: compiler
         run: |
@@ -191,17 +192,19 @@ jobs:
           SUMS
           python3 - <<'PY'
           from pathlib import Path
+          Path("kernel-abi.patch").write_bytes(Path("../../../downstream/patches/linux/arm64e-kernel-abi.patch").read_bytes())
           path = Path("setup-toolchain.py")
           text = path.read_text()
           line = "        run(['git', '-C', src, 'apply', HERE / 'llvm-xnu-builtin-type.patch'])"
           if text.count(line) != 1:
               raise SystemExit("Review upstream LLVM build before applying the lab patch")
-          text = text.replace(line, line + "\n" + line.replace("llvm-xnu-builtin-type.patch", "auth-null.patch"))
+          extra = [line.replace("llvm-xnu-builtin-type.patch", name) for name in ("auth-null.patch", "kernel-abi.patch")]
+          text = text.replace(line, "\n".join([line, *extra]))
           path.write_text(text)
           PY
           sed -i "s/'-DCMAKE_BUILD_TYPE=Release', '-DLLVM_ENABLE_ASSERTIONS=ON'/'-DCMAKE_BUILD_TYPE=Release', '-DCMAKE_CXX_FLAGS_RELEASE=-O1 -DNDEBUG', '-DLLVM_USE_LINKER=lld', '-DLLVM_ENABLE_ASSERTIONS=ON'/" setup-toolchain.py
           grep -q -- '-DLLVM_USE_LINKER=lld' setup-toolchain.py
-          key=$({ sha256sum setup-toolchain.py llvm-xnu-builtin-type.patch auth-null.patch; clang --version; } | sha256sum | cut -d' ' -f1)
+          key=$({ sha256sum setup-toolchain.py llvm-xnu-builtin-type.patch auth-null.patch kernel-abi.patch; clang --version; } | sha256sum | cut -d' ' -f1)
           echo "key=linux-sheng-clang-ubuntu24-x64-$key" >> "$GITHUB_OUTPUT"
           sudo install -d -o "$USER" "$UNIXNU_TOOLCHAIN"
       - name: Restore only the matching lab compiler
@@ -232,6 +235,7 @@ jobs:
           set -euo pipefail
           cc="$UNIXNU_TOOLCHAIN/llvm/bin/clang"
           "$cc" --version
+          python3 downstream/tests/probe-arm64e-abi.py "$cc" | tee -a "$GITHUB_STEP_SUMMARY"
           python3 UniXNU/scripts/linux/auth-null-check.py --compiler "$cc" --resource-dir "$("$cc" -print-resource-dir)" --out "$RUNNER_TEMP/auth-null" | tee "$RUNNER_TEMP/auth-null.log"
           tail -n 1 "$RUNNER_TEMP/auth-null.log" >> "$GITHUB_STEP_SUMMARY"
       - name: Save validated Clang before the full XNU build
@@ -360,7 +364,7 @@ jobs:
           test -s "$kernel" && test ! -L "$kernel" || exit 1
           python3 -m venv "$RUNNER_TEMP/inspect"
           "$RUNNER_TEMP/inspect/bin/pip" install --only-binary=:all: capstone==5.0.6
-          "$RUNNER_TEMP/inspect/bin/python" ../downstream/scripts/check-dispatch.py "$kernel" | tee -a "$GITHUB_STEP_SUMMARY"
+          "$RUNNER_TEMP/inspect/bin/python" ../downstream/scripts/check-dispatch.py --require-kernel-abi "$kernel" | tee -a "$GITHUB_STEP_SUMMARY"
           test -s "${kernel%.macho}.json"
           mkdir ../kernel-lab
           cp "$kernel" ../kernel-lab/kernel.macho
@@ -446,3 +450,15 @@ jobs:
                       print(line[:360])
           PY
           find UniXNU/out -name '*.log' -type f -exec grep -hE '(^| )error:|fatal error:|No such file or directory|not found|undefined reference' {} + 2>/dev/null | cut -c 1-170 | tail -20 || true
+  # Optional commit prefix: [full] [paired] <successful macOS run ID> [compare]
+  compare:
+    needs: kernel
+    if: startsWith(github.event.head_commit.message, '[full] [paired] ') && contains(github.event.head_commit.message, '[compare]')
+    permissions:
+      contents: read
+      actions: read
+    uses: ./.github/workflows/repack-linux.yml
+    with:
+      current_build: true
+    secrets:
+      ARTIFACT_PASSWORD: ${{ secrets.ARTIFACT_PASSWORD }}
