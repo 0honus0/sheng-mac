@@ -2,7 +2,6 @@
 import os
 from pathlib import Path
 import re
-import shutil
 import subprocess
 import tomllib
 
@@ -21,12 +20,15 @@ for name, repo in {"unixnu": "UniXNU", "nativemetal": "NativeMetal", "uefi": "ue
 if not (device / "scripts/policies/macos-27.3-26C5035r").is_dir():
     raise SystemExit("Review OS profile before reusing the existing seed")
 subprocess.run(["git", "-C", device, "apply", root / "patches/account.patch"], check=True)
-overlay = root / "overlay"
-for src in overlay.rglob("*"):
-    if not src.is_file():
-        continue
-    dst = device / src.relative_to(overlay)
-    if dst.exists() or dst.is_symlink() or not dst.resolve().is_relative_to(device.resolve()):
-        raise SystemExit(f"Unexpected upstream path: {dst}")
-    dst.parent.mkdir(parents=True, exist_ok=True)
-    shutil.copy2(src, dst)
+
+if os.environ.get("LINUX_LAB_OVERLAY") == "1":
+    import shutil
+    overlay = root / "overlay"
+    for src in overlay.rglob("*"):
+        if not src.is_file():
+            continue
+        dst = device / src.relative_to(overlay)
+        if dst.exists() or dst.is_symlink() or not dst.resolve().is_relative_to(device.resolve()):
+            raise SystemExit(f"Unexpected upstream path: {dst}")
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(src, dst)

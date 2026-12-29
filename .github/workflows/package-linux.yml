@@ -1,0 +1,310 @@
+name: Offline Linux XNU packaging
+on:
+  push:
+    branches: [lab/linux-kernel-20261229]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  package:
+    if: startsWith(github.event.head_commit.message, '[package-linux] ')
+    runs-on: macos-26
+    timeout-minutes: 180
+    env:
+      HOMEBREW_NO_AUTO_UPDATE: 1
+      UNIXNU_LAB_USER: honus
+      WORK_DIR: UniXNU/out/sheng/macos-27.3-26C5035r/sheng_macos
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          path: downstream
+          persist-credentials: false
+      - name: Verify the paired Linux run in this repository
+        id: source
+        env:
+          GH_TOKEN: ${{ github.token }}
+          MESSAGE: ${{ github.event.head_commit.message }}
+        run: |
+          set -eu
+          read -r _ run _ <<< "$MESSAGE"
+          [[ $run =~ ^[0-9]+$ ]]
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run" > "$RUNNER_TEMP/source.json"
+          python3 - <<'PY'
+          import json, os
+          from pathlib import Path
+          run = json.loads((Path(os.environ['RUNNER_TEMP']) / 'source.json').read_text())
+          if (run['head_repository']['full_name'] != os.environ['GITHUB_REPOSITORY']
+              or run['head_branch'] != os.environ['GITHUB_REF_NAME'] or run['event'] != 'push'
+              or run['path'] != '.github/workflows/linux-kernel-lab.yml' or run['conclusion'] != 'success'
+              or '[paired]' not in run['head_commit']['message']):
+              raise SystemExit('Expected a successful paired Linux build on this branch')
+          with open(os.environ['GITHUB_OUTPUT'], 'a') as out:
+              print('id=' + str(run['id']), file=out)
+              print('revision=' + run['head_sha'], file=out)
+          PY
+      - uses: actions/download-artifact@v6
+        with:
+          name: paired-offline-xnu
+          github-token: ${{ github.token }}
+          run-id: ${{ steps.source.outputs.id }}
+      - name: Verify Linux build records and resolve the matching device revision
+        id: linux
+        env:
+          ARTIFACT_PASSWORD: ${{ secrets.ARTIFACT_PASSWORD }}
+          REVISION: ${{ steps.source.outputs.revision }}
+        run: |
+          set -eu
+          command -v 7zz >/dev/null || brew install sevenzip
+          7zz x -p"$ARTIFACT_PASSWORD" -okernel-lab paired-xnu.7z >/dev/null 2>&1
+          cd kernel-lab
+          shasum -a 256 -c SHA256SUMS
+          grep -Fxq "downstream $REVISION" revisions.txt
+          revision=$(awk '$1=="device"{print $2}' revisions.txt)
+          [[ $revision =~ ^[0-9a-f]{40}$ ]]
+          echo "device=$revision" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@v6
+        with:
+          repository: UniXNU/UniXNU-sheng
+          ref: ${{ steps.linux.outputs.device }}
+          path: device
+          submodules: recursive
+          persist-credentials: false
+      - name: Stage downstream files and resolve companion revisions
+        id: refs
+        run: |
+          [[ "$UNIXNU_LAB_USER" =~ ^[a-z][a-z0-9_]{0,30}$ ]] || exit 1
+          python3 downstream/scripts/prepare.py
+          python3 -m unittest discover -s downstream/tests
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+          repository: UniXNU/UniXNU
+          ref: ${{ steps.refs.outputs.unixnu_ref }}
+          path: UniXNU
+          submodules: recursive
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+          repository: UniXNU/NativeMetal
+          ref: ${{ steps.refs.outputs.nativemetal_ref }}
+          path: NativeMetal
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+          repository: UniXNU/uefi-sheng
+          ref: ${{ steps.refs.outputs.uefi_ref }}
+          path: uefi-sheng
+          submodules: false
+
+      - name: Verify companion pins and AppleKeyStoreState
+        run: |
+          python3 - <<'PY'
+          import subprocess, tomllib
+          from pathlib import Path
+          pins = tomllib.loads(Path('device/configs/companion-pins.toml').read_text())['companion']
+          for name, folder in [('unixnu', 'UniXNU'), ('nativemetal', 'NativeMetal'), ('uefi', 'uefi-sheng')]:
+              revision = subprocess.check_output(['git', '-C', folder, 'rev-parse', 'HEAD'], text=True).strip()
+              recorded = dict(line.split() for line in Path("kernel-lab/revisions.txt").read_text().splitlines())
+              if revision != recorded[folder]:
+                  raise SystemExit('Linux source mismatch: ' + folder)
+              if revision != pins[name]['commit']:
+                  raise SystemExit('Unexpected revision for ' + folder)
+          PY
+          aks=$(git -C UniXNU/drivers/AppleKeyStoreState rev-parse HEAD)
+          echo "AppleKeyStoreState $aks"
+          test "$aks" = "$(git -C UniXNU rev-parse HEAD:drivers/AppleKeyStoreState)"
+          test -s UniXNU/profiles/os/macos-27.3-26C5035r/profile.toml
+          for dir in downstream device UniXNU NativeMetal uefi-sheng; do
+            echo "$dir $(git -C "$dir" rev-parse HEAD)" >> "$GITHUB_STEP_SUMMARY"
+          done
+          echo "AppleKeyStoreState $aks" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Prepare macOS storage and diagnostic path
+        run: |
+          python3 - <<'PY'
+          import os
+          from pathlib import Path
+          path = Path('device/package/BootDiagExport.c')
+          src = path.read_text()
+          path.write_text(src.replace('/Users/unixnu/', '/Users/' + os.environ['UNIXNU_LAB_USER'] + '/'))
+          PY
+          python3 downstream/overlay/scripts/patch-uefi-multiboot.py \
+            --storage-only --uefi uefi-sheng --device device \
+            --macos-part "macos"
+
+      - name: Restore and validate the fixed release seed
+        env:
+          ARTIFACT_PASSWORD: ${{ secrets.ARTIFACT_PASSWORD }}
+          PLATFORM_ID: ${{ secrets.UNIXNU_UNIQUE_CHIP_ID }}
+        run: |
+          if [[ "$RUNNER_OS" == macOS ]]; then
+            command -v 7zz >/dev/null || brew install sevenzip
+          fi
+          bash downstream/scripts/restore-seed.sh
+
+      - name: select Xcode
+        run: |
+          XCODE_DEV=""
+          if [ -d "/Applications/Xcode_26.6.app/Contents/Developer" ]; then
+            XCODE_DEV="/Applications/Xcode_26.6.app/Contents/Developer"
+          else
+            LATEST_26=$(ls -d /Applications/Xcode_26.*.app 2>/dev/null | sort -V | tail -n 1 || true)
+            if [ -n "$LATEST_26" ] && [ -d "$LATEST_26/Contents/Developer" ]; then
+              XCODE_DEV="$LATEST_26/Contents/Developer"
+            elif [ -d "/Applications/Xcode.app/Contents/Developer" ]; then
+              XCODE_DEV="/Applications/Xcode.app/Contents/Developer"
+            fi
+          fi
+          [ -n "$XCODE_DEV" ] || { echo "No usable Xcode installation found under /Applications" >&2; exit 1; }
+          echo "DEVELOPER_DIR=$XCODE_DEV" >> "$GITHUB_ENV"
+          DEVELOPER_DIR="$XCODE_DEV" xcodebuild -version
+          DEVELOPER_DIR="$XCODE_DEV" xcrun --sdk iphoneos --show-sdk-version
+
+      - name: tools
+        run: |
+          brew install dtc llvm lld cmake mtools ninja bison pkgconf rustup blacktop/tap/ipsw unifdef zstd openssl@3 glslang
+          LLVM_PREFIX=$(brew --prefix llvm)
+          LLD_PREFIX=$(brew --prefix lld)
+          BISON_PREFIX=$(brew --prefix bison)
+          {
+            echo "$HOME/.cargo/bin"
+            echo "$BISON_PREFIX/bin"
+          } >> "$GITHUB_PATH"
+          TOOLCHAIN_DIR="$(pwd)/uefi-toolchain"
+          mkdir -p "$TOOLCHAIN_DIR"
+          for name in clang llvm-lib llvm-rc llvm-nm llvm-objcopy llvm-objdump; do
+            ln -sf "$LLVM_PREFIX/bin/$name" "$TOOLCHAIN_DIR/$name"
+          done
+          ln -sf "$LLD_PREFIX/bin/lld-link" "$TOOLCHAIN_DIR/lld-link"
+          ln -sf "$LLD_PREFIX/bin/ld.lld" "$TOOLCHAIN_DIR/ld.lld"
+          echo "CLANG_BIN=$TOOLCHAIN_DIR/" >> "$GITHUB_ENV"
+          echo "TOOLCHAIN_DIR=$TOOLCHAIN_DIR" >> "$GITHUB_ENV"
+          echo "NATIVE_METAL_DIR=$(pwd)/NativeMetal" >> "$GITHUB_ENV"
+          echo "UNIXNU_NATIVEMETAL_DIR=$(pwd)/NativeMetal" >> "$GITHUB_ENV"
+
+          RUST_CHANNEL="stable"
+          if [ -f "NativeMetal/rust-toolchain.toml" ]; then
+            PARSED=$(python3 - <<'PY'
+          import tomllib
+          from pathlib import Path
+          tc = tomllib.loads(Path('NativeMetal/rust-toolchain.toml').read_text()).get('toolchain', {})
+          print(tc.get('channel', 'stable'))
+          PY
+            )
+            [ -n "$PARSED" ] && RUST_CHANNEL="$PARSED"
+          fi
+          rustup toolchain install "$RUST_CHANNEL" --profile minimal --component rust-src
+          rustup default "$RUST_CHANNEL"
+
+      - name: package payload and UEFI
+        working-directory: device
+        env:
+          # kShimC starts Debian directly. Use the upstream macOS firmware defaults.
+          UNIXNU_UNIQUE_CHIP_ID: ${{ secrets.UNIXNU_UNIQUE_CHIP_ID }}
+          UNIXNU_LAB_PASSWORD: ${{ secrets.UNIXNU_LAB_PASSWORD }}
+          UNIXNU_DATA_GIB: '210'
+          GITHUB_TOKEN: ${{ github.token }}
+          OS_PROFILE: macos
+          PAGE_SIZE: 16k
+          RAM_TARGET: 12gb
+        run: |
+          : "${UNIXNU_LAB_PASSWORD:?Set UNIXNU_LAB_PASSWORD}"
+          args=(
+            --os "$OS_PROFILE"
+            --page-size "$PAGE_SIZE"
+            --ram "$RAM_TARGET"
+            --gpu-backend native
+            --unixnu ../UniXNU
+            --uefi ../uefi-sheng
+          )
+          scripts/package.sh "${args[@]}" >"$RUNNER_TEMP/package.log" 2>&1 || {
+            echo "Packaging failed. Build logs withheld from public output." >&2
+            exit 1
+          }
+
+      - name: Verify the packaged seed against the original
+        run: |
+          python3 - <<'PY'
+          import hashlib, json, os, pathlib
+          work = pathlib.Path(os.environ['WORK_DIR'])
+          seed = work / 'runtime/data.dbr'
+          meta = work / 'runtime/inputs.json'
+          manifest = work / 'package.manifest.json'
+          data = json.loads(meta.read_text())
+          pkg = json.loads(manifest.read_text())
+          sha = hashlib.sha256(seed.read_bytes()).hexdigest()
+          if sha != data['inputs']['data_ramdisk']['sha256'] or sha != pkg['runtime']['inputs']['data_ramdisk']:
+              raise SystemExit('Seed hash mismatch')
+          if not data['data_volume_uuid'] or data['data_volume_uuid'] != pkg['runtime']['data_volume_uuid']:
+              raise SystemExit('Data UUID mismatch')
+          assets = pathlib.Path('root-assets')
+          for vol in ('OS', 'SystemOS', 'App'):
+              policy = assets / 'policies' / vol
+              report = json.loads((policy / 'verification.json').read_text())
+              if (assets / 'tables' / (vol + '.bin')).stat().st_size != report['blocks_verified'] * 32:
+                  raise SystemExit('Bad root table size: ' + vol)
+              for filename in ('manifest.header.bin', 'trusted-key.bin'):
+                  actual = work / 'tree/build/verified-root-26C5035r' / vol / filename
+                  if not actual.exists():
+                      actual = pathlib.Path('device/scripts/policies/macos-27.3-26C5035r') / vol / filename
+                  if actual.read_bytes() != (policy / filename).read_bytes():
+                      raise SystemExit('Mismatched root policy: ' + vol)
+          saved = pathlib.Path('restored/inputs.json')
+          if not saved.exists():
+              raise SystemExit("Missing original Data metadata")
+          else:
+              original = json.loads(saved.read_text())
+              if sha != original['inputs']['data_ramdisk']['sha256'] or data['data_volume_uuid'] != original['data_volume_uuid']:
+                  raise SystemExit('Refusing to replace the original installation seed')
+          PY
+
+      - name: Generate new sidecars for the paired Linux kernel using the official payload builder
+        working-directory: UniXNU
+        env:
+          UNIXNU_UNIQUE_CHIP_ID: ${{ secrets.UNIXNU_UNIQUE_CHIP_ID }}
+          UNIXNU_LAB_PASSWORD: ${{ secrets.UNIXNU_LAB_PASSWORD }}
+          UNIXNU_DATA_GIB: '210'
+          UNIXNU_PAGE_SIZE: '16384'
+          UNIXNU_GPU_BACKEND: native
+          SHENG_RAM_GB: '12'
+          UNIXNU_FIRMWARE_DEFINES: SHENG_RAM_GB=12
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          mkdir ../control
+          mcopy -s -i "../$WORK_DIR/payload/payload.img" ::/EFI ../control/
+          ./unixnu build payload --kernel ../kernel-lab/kernel.macho -D ../device --os macos-27 \
+            --uefi ../uefi-sheng --gpu-backend native >"$RUNNER_TEMP/paired.log" 2>&1 || {
+            echo "Official payload builder failed. Private logs withheld."
+            exit 1
+          }
+      - name: Verify all companion inputs and compare against the macOS control
+        run: |
+          set -eu
+          mkdir offline
+          mcopy -s -i "$WORK_DIR/payload/payload.img" ::/EFI offline/
+          python3 downstream/scripts/verify-payload.py
+          python3 downstream/scripts/ssh_boot.py offline/EFI/UniXNU/unixnu.toml true
+          cp kernel-lab/revisions.txt offline/
+          echo "Offline only. Not cleared for installation." >offline/README.txt
+          set -o pipefail
+          python3 downstream/scripts/compare-kernels.py control/EFI/UniXNU/Payloads/kernel.macho \
+            offline/EFI/UniXNU/Payloads/kernel.macho | tee offline/comparison.json || echo "REVIEW=1" >> "$GITHUB_ENV"
+      - name: Encrypt the offline package
+        env:
+          ARTIFACT_PASSWORD: ${{ secrets.ARTIFACT_PASSWORD }}
+        run: |
+          set -eu
+          (cd offline && 7zz a -mhe=on -mx=1 -p"$ARTIFACT_PASSWORD" ../offline.7z . >/dev/null)
+          7zz t -p"$ARTIFACT_PASSWORD" offline.7z >/dev/null
+      - uses: actions/upload-artifact@v7
+        with:
+          name: encrypted-offline-comparison
+          retention-days: 3
+          if-no-files-found: error
+          path: offline.7z
+      - name: Reject incompatible offline comparisons
+        if: env.REVIEW == '1'
+        run: |
+          echo 'Comparison failed. This encrypted artifact is only for offline diagnosis.'
+          exit 1
