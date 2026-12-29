@@ -1,0 +1,94 @@
+name: Linux arm64e compiler probe
+on:
+  push:
+    branches: [lab/linux-kernel-20261229]
+    paths: [.github/workflows/arm64e-probe.yml]
+permissions:
+  contents: read
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          repository: mccding/UniXNU-xiaomipad6spro
+          path: recipe
+          persist-credentials: false
+      - name: Read the device recipe and its declared source revisions
+        id: pins
+        run: |
+          git -C recipe rev-parse HEAD
+          python3 - <<'PY'
+          import os, re, tomllib
+          from pathlib import Path
+          pins = tomllib.loads(Path("recipe/pins.toml").read_text())["source"]
+          with open(os.environ["GITHUB_OUTPUT"], "a") as f:
+              for label, source in [("board", "UniXNU-sheng"), ("core", "UniXNU"), ("xnu", "xnu")]:
+                  sha = pins[source]["commit"]
+                  if not re.fullmatch("[a-f0-9]{40}", sha):
+                      raise SystemExit("unexpected revision")
+                  print(f"{label}={sha}", file=f)
+                  print(label, sha)
+          PY
+      - uses: actions/checkout@v6
+        with:
+          repository: UniXNU/UniXNU
+          ref: ${{ steps.pins.outputs.core }}
+          path: core
+          persist-credentials: false
+      - uses: actions/checkout@v6
+        with:
+          repository: mccding/UniXNU-sheng
+          ref: ${{ steps.pins.outputs.board }}
+          path: board
+          persist-credentials: false
+      - name: Trace the wrapper target and check for additional patches
+        env:
+          XNU_REF: ${{ steps.pins.outputs.xnu }}
+        run: |
+          set -euo pipefail
+          for dir in recipe board core; do
+            echo "Files referencing this qualifier in $dir"
+            git -C "$dir" grep -IlE 'authenticates-null-values|OS_PTRAUTH_SIGNED_PTR_AUTH_NULL|ptrauth_qualifier_bad_arg_count' -- '*.patch' '*.sh' '*.py' '*.diff' || test "$?" = 1
+          done
+          grep -nE 'DARWIN_TRIPLE|UNIXNU_XNU_ARCH|UNIXNU_IOS_VERSION' recipe/tooling/linux/build_kernel.py
+          grep -nE 'env.update\(linux_env|DARWIN_TRIPLE|UNIXNU_IOS_VERSION' core/scripts/unixnu/kernel.py
+          grep -nE 'DARWIN_TRIPLE|args\[@\]' core/scripts/linux/clang
+          grep -nE 'ARCH=|IOS_VERSION=|clang -target' core/scripts/build-firehose.sh
+          grep -nE 'LLVM_COMMIT =|llvm-xnu-builtin-type.patch' core/scripts/linux/setup-toolchain.py
+          profile=core/profiles/os/macos-27.3-26C5035r/profile.toml
+          grep -E 'xnu_revision|ios_version|arm64e' "$profile"
+          grep -q "$XNU_REF" "$profile"
+          curl -fsSL --retry 2 "https://raw.githubusercontent.com/apple-oss-distributions/xnu/$XNU_REF/libkern/os/base.h" -o base.h
+          curl -fsSL --retry 2 "https://raw.githubusercontent.com/apple-oss-distributions/xnu/$XNU_REF/bsd/sys/ucred.h" -o ucred.h
+          grep -n 'OS_PTRAUTH_SIGNED_PTR_AUTH_NULL' ucred.h
+          grep -E '^#define OS_PTRAUTH_SIGNED_PTR(_AUTH_NULL)?\(type\) __ptrauth\(' base.h > probe.h
+          test "$(wc -l < probe.h)" = 2
+          cat probe.h
+      - name: Compile both XNU macros against the Linux runner clang
+        run: |
+          set -euo pipefail
+          clang --version
+          cat > test.c <<'C'
+          #if !__has_feature(ptrauth_calls)
+          #error This probe requires arm64e pointer authentication
+          #endif
+          #include <ptrauth.h>
+          #include "probe.h"
+          struct cred {
+          #if AUTH_NULL
+              struct label * OS_PTRAUTH_SIGNED_PTR_AUTH_NULL("ucred.cr_label") cr_label;
+          #else
+              struct label * OS_PTRAUTH_SIGNED_PTR("ucred.cr_label") cr_label;
+          #endif
+          };
+          struct label *read_ptr(struct cred *c) { return c->cr_label; }
+          C
+          # The wrapper adds its default target before all arguments passed by Firehose.
+          flags=(-target arm64-apple-ios17.0 -target arm64e-apple-ios27.0 -mkernel -std=gnu11 -ffreestanding)
+          clang "${flags[@]}" -DAUTH_NULL=0 -c test.c -o control.o
+          file control.o
+          clang "${flags[@]}" -DAUTH_NULL=1 -E test.c | grep -F 'authenticates-null-values'
+          clang "${flags[@]}" -DAUTH_NULL=1 -c test.c -o candidate.o
+          file candidate.o
