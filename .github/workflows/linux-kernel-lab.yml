@@ -83,6 +83,14 @@ jobs:
             cp "$lab/$patch" "patches/xnu-12377/$patch"
           fi
           test "$(grep -Fxc "../../../../../patches/xnu-12377/$patch" "$series")" -eq 1
+          # UniXNU PR #350, TongHuaQWQ (b920e3a). Linux Clang returns the same
+          # member thunk for different drivers, so IOMFB misses power callbacks
+          # and the panel keeps showing the loader even when SSH is online.
+          patch=linux-iokit-vtable-compare.patch
+          if ! grep -Fq "/$patch" "$series"; then
+            cp "$lab/$patch" "patches/xnu-12377/$patch"
+            echo "../../../../../patches/xnu-12377/$patch" >> "$series"
+          fi
           python3 -m py_compile scripts/unixnu/kernel.py
           git diff --stat
       - name: Check Data binding with synthetic metadata
