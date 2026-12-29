@@ -1,46 +1,26 @@
-# sheng macOS updates
+# sheng macOS 的 Linux 编译实验
 
-This branch maintains the Xiaomi Pad 6S Pro 12 GB macOS 27.3 update workflow.
-It targets the existing 16 KiB installation and its original Data identity.
+正式更新使用 [main 上的 macOS 工作流](https://github.com/0honus0/sheng-mac/actions/workflows/macos.yml)。本分支用于小米平板 6S Pro 12 GB、16 KiB 页的 XNU 编译对照。实际改动见 [CHANGELOG](CHANGELOG.md)。
 
-[Run Build sheng macOS](https://github.com/0honus0/sheng-mac/actions/workflows/multiboot.yml)
-on `main`. Leave `version` empty to follow the latest [UniXNU-sheng main](https://github.com/UniXNU/UniXNU-sheng/tree/main).
-To defer an upstream update or reproduce a build, explicitly enter a trusted
-branch, tag or full commit. Each run uses the companion revisions from the
-selected source. Patch conflicts stop the build for review. There is no
-automatic fallback to an earlier revision.
+[Linux 实验工作流](.github/workflows/linux-kernel-lab.yml) 每次读取 [UniXNU-sheng main](https://github.com/UniXNU/UniXNU-sheng/tree/main) 和该次源码指定的配套提交。Linux 编译器、驱动及运行库的增量位于 [patches/linux](patches/linux)。修改编译器补丁会生成新的 Clang 缓存键。
 
-Keep `check_only` enabled to test source preparation, companion pins, multiboot
-patches and seed recovery on Linux. Review the resolved commits in the run
-summary. Clear `check_only` to build. Each run resolves the requested ref independently.
-The default build host is `macos-26`. Encrypted ESP and UEFI artifacts expire
-after one day. Enable `build_root_storage` only when a root image is needed.
+## 运行方式
 
-## Login workarounds for 26C5035r
+实验分支推送时用提交消息前缀选择任务。尖括号中的值替换成同源构建的 Actions 运行编号。
 
-Select `remote_login` only on devices where SSH should start on every boot.
-The default is off. The sheng launch policy rewrites disabled.plist at boot
-([#110](https://github.com/UniXNU/UniXNU-sheng/pull/110),
-[#120](https://github.com/UniXNU/UniXNU-sheng/pull/120)). This option adds
-`enable-jobs=com.openssh.sshd` only to the daily macOS entry. Remove that
-flag to restore the normal policy. No passwords or authorized keys are added.
+| 提交前缀 | 结果 |
+| --- | --- |
+| `[full]` | 编译独立内核用于离线检查，不读取安装种子。 |
+| `[full] [paired]` | 用原安装的 Data 卷标识编译，输出加密的配套内核。 |
+| `[full] [paired] <正式运行编号> [compare]` | 编译配套内核后，在 Ubuntu 上复用同源正式版 ESP 文件，重新封装并对照。 |
+| `[repack-linux] <Linux运行编号> <正式运行编号>` | 对已有的成功配套构建重新封装和对照。 |
 
-For [grey widgets after automatic login](https://github.com/UniXNU/UniXNU-sheng/issues/292),
-run `bash scripts/widget-recovery.sh install` as the desktop user once.
-The same script is included in the encrypted ESP bundle under `maintenance/`.
-Keep it outside the EFI directory. On the next login it waits 55 seconds,
-checks for a successful unlock and a subsequent stale lock report from
-NotificationCenter, then requests a single restart of this user's chronod
-and NotificationCenter if both are present. It cannot fix a failed unlock.
-It records only the date and result in
-`~/Library/Application Support/local.sheng.widget-recovery/result`.
-Run `bash scripts/widget-recovery.sh remove` after the upstream fix.
+内核、普通程序与汇编的目标文件分别测试。完整构建检查内部 `com.apple.kernel` 的 arm64e ABI 和 IOService 调用。封装对照检查两端源码、模块、导出符号、段权限等。对照失败时保留的加密产物只供诊断。所有步骤均在构建机执行，启动兼容性仍需实机验证。
+
+原分支的旧菜单与登录说明保留在 [历史版本](https://github.com/0honus0/sheng-mac/blob/b8be4bf/README.md)，当前正式版的入口和 SSH 设置见 [main](https://github.com/0honus0/sheng-mac/blob/main/README.md)。
 
 ## Maintenance
 
-- `scripts/prepare.py` applies the account patch and stages `overlay/` in a
-  fresh device checkout. The overlay holds the selector, UFS driver and
-  multiboot tools. Keep their upstream notices intact.
 - The selected device's `configs/companion-pins.toml` selects UniXNU,
   NativeMetal and uefi-sheng. UniXNU pins AppleKeyStoreState as a submodule.
   Review upstream changes before running a build with installation secrets.
@@ -51,5 +31,3 @@ Run `bash scripts/widget-recovery.sh remove` after the upstream fix.
 - Preserve the original `ARTIFACT_PASSWORD`, `UNIXNU_UNIQUE_CHIP_ID` and
   `UNIXNU_LAB_PASSWORD` outside GitHub as well as in Actions secrets. The
   release is public. Keep passwords and decrypted files out of Git and logs.
-
-The workflow keeps the existing multiboot menu. Test new boot chains separately.
