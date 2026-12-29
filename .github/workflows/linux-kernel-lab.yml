@@ -16,6 +16,7 @@ jobs:
       UNIXNU_GPU_BACKEND: native
       UNIXNU_FIRMWARE_DEFINES: ENABLE_SECUREBOOT=0,SHENG_BOOT_GUARD=1
       SHENG_RAM_GB: '12'
+      PAIRED: ${{ contains(github.event.head_commit.message, '[paired]') }}
     steps:
       - uses: actions/checkout@v6
         with:
@@ -83,6 +84,13 @@ jobs:
           test "$(grep -Fxc "../../../../../patches/xnu-12377/$patch" "$series")" -eq 1
           python3 -m py_compile scripts/unixnu/kernel.py
           git diff --stat
+      - name: Check Data binding with synthetic metadata
+        run: python3 downstream/tests/test-paired.py
+      - name: Bind the Data volume for an offline paired build
+        if: contains(github.event.head_commit.message, '[paired]')
+        env:
+          ARTIFACT_PASSWORD: ${{ secrets.ARTIFACT_PASSWORD }}
+        run: python3 downstream/scripts/bind-installation.py
       - name: Use the production macOS storage policy and check configuration
         run: |
           for name in downstream device UniXNU NativeMetal uefi-sheng UniXNU/drivers/AppleKeyStoreState; do
@@ -339,7 +347,14 @@ jobs:
         run: |
           set -euo pipefail
           export CPLUS_INCLUDE_PATH="$SHENG_HID_INCLUDES"
-          ./unixnu build kernel -D ../device --os macos-27
+          if [[ "$PAIRED" = true ]]; then
+            ./unixnu build kernel -D ../device --os macos-27 >"$RUNNER_TEMP/paired-build.log" 2>&1 || {
+              echo 'Private kernel build failed. Raw build logs withheld.'
+              exit 1
+            }
+          else
+            ./unixnu build kernel -D ../device --os macos-27
+          fi
           python3 ../downstream/scripts/linux-kernel-facts.py
           kernel=out/sheng/macos-27.3-26C5035r/sheng_macos/kernel/kernel.macho
           test -s "$kernel" && test ! -L "$kernel" || exit 1
@@ -352,7 +367,15 @@ jobs:
           python3 - "${kernel%.macho}.json" <<'PY'
           import json, re, sys
           from pathlib import Path
-          abi = json.loads(Path(sys.argv[1]).read_text())['adreno_abi_sha256']
+          import hashlib, os
+          record = json.loads(Path(sys.argv[1]).read_text())
+          abi = record['adreno_abi_sha256']
+          if os.environ['PAIRED'] == 'true':
+              with Path('../kernel-lab/kernel.macho').open('rb') as stream:
+                  if hashlib.file_digest(stream, 'sha256').hexdigest() != record['candidate_sha256']:
+                      raise SystemExit('Kernel metadata mismatch')
+              subset = {k: record[k] for k in ('candidate_sha256', 'adreno_abi_sha256')}
+              Path('../kernel-lab/kernel.json').write_text(json.dumps(subset))
           assert re.fullmatch('[a-f0-9]{64}', abi)
           Path('../kernel-lab/adreno.sha256').write_text(abi + '\n')
           PY
@@ -375,8 +398,29 @@ jobs:
           for symbol in ___llvm_profile_get_size_for_buffer_internal ___llvm_profile_write_buffer_internal ___udivti3 ___udivmodti4; do
             grep -E " [Tt] $symbol$" "$RUNNER_TEMP/libcc-symbols"
           done
+      - name: Encrypt the installation-specific comparison files
+        if: env.PAIRED == 'true'
+        env:
+          ARTIFACT_PASSWORD: ${{ secrets.ARTIFACT_PASSWORD }}
+        run: |
+          set -euo pipefail
+          : "${ARTIFACT_PASSWORD:?}"
+          cd kernel-lab
+          sha256sum kernel.json >> SHA256SUMS
+          seven=$(command -v 7zz || command -v 7z)
+          "$seven" a -t7z -mhe=on -p"$ARTIFACT_PASSWORD" -bsp0 -mx=1 ../paired-xnu.7z kernel.macho kernel.json adreno.sha256 revisions.txt SHA256SUMS >/dev/null
+          "$seven" t -p"$ARTIFACT_PASSWORD" ../paired-xnu.7z >/dev/null
+      - name: Save encrypted offline input for the macOS packaging job
+        if: env.PAIRED == 'true'
+        uses: actions/upload-artifact@v7
+        with:
+          name: paired-offline-xnu
+          path: paired-xnu.7z
+          retention-days: 3
+          if-no-files-found: error
       # Public standalone kernel only. Never upload a seed, payload image or Data.
       - name: Export the standalone Linux-built XNU comparison kernel
+        if: env.PAIRED == 'false'
         uses: actions/upload-artifact@v7
         with:
           name: linux-xnu-comparison-16k-12gb
@@ -388,7 +432,7 @@ jobs:
             kernel-lab/revisions.txt
             kernel-lab/SHA256SUMS
       - name: Report bounded failures
-        if: failure()
+        if: failure() && env.PAIRED == 'false'
         run: |
           df -h .
           # The upstream driver prints only the last 5000 bytes, hiding Clang's first diagnostic.

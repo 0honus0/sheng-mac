@@ -37,6 +37,48 @@ def function(data):
     return data[offset:offset + end - start], start, struct.unpack_from("<I", data, base + 8)[0]
 
 
+def verify_paths(ins):
+    index = {op.address: i for i, op in enumerate(ins)}
+    calls = {i for i,x in enumerate(ins) if x.mnemonic == 'blraa'}
+    seen, bad = set(), set()
+    for i,x in enumerate(ins[:-2]):
+        if (x.mnemonic, x.op_str) != ('pacia', 'x16, x17') or ins[i+1].mnemonic != 'mov' or not ins[i+1].op_str.endswith(', x16'):
+            continue
+        reg = ins[i+1].op_str.split(',')[0]
+        if reg in ('x1','x2'):
+            continue
+        assert ins[i-1].mnemonic == 'mov' and ins[i-1].op_str.startswith("x17, #")
+        pending = [(i+2,None)]
+        path = set()
+        while pending:
+            j, mod = pending.pop()
+            if (j,mod) in path or j >= len(ins):
+                continue
+            path.add((j,mod))
+            op = ins[j]
+            m = op.mnemonic
+            if m == 'blraa':
+                if op.op_str == reg + ', x17':
+                    seen.add(j)
+                    if mod != ins[i-1].op_str:
+                        bad.add(j)
+                continue
+            if m in ('ret','retab','brk','br','pacia','autia') or (m == 'bl' and int(reg[1:]) < 19):
+                continue
+            if m == 'b' or m.startswith('b.') or m in ('cbz','cbnz','tbz','tbnz'):
+                target=index.get(int(op.op_str.split('#')[-1],16))
+                if target is not None: pending.append((target,mod))
+                if m=='b': continue
+            if m=='mov' and op.op_str.startswith('x17, #'):
+                mod=op.op_str
+            if op.op_str.startswith(reg+',') and m in ('mov','ldr','add','adrp'):
+                continue
+            pending.append((j+1,mod))
+    print('resolved',len(seen),'of',len(calls),'mismatch',len(bad))
+    if bad or calls != seen or not calls:
+        raise ValueError('Unresolved or inconsistent indirect calls in Linux kernel')
+
+
 def inspect(data):
     code, start, sub = function(data)
     ins = list(Cs(CS_ARCH_ARM64, CS_MODE_LITTLE_ENDIAN).disasm(code, start))
@@ -66,6 +108,8 @@ def inspect(data):
     print(f"kernel={sub:#x} dispatch={len(code)} bytes calls={calls} short_pairs={pairs} mismatches={bad}")
     if bad or not any(i.mnemonic == "pacia" for i in ins) or not any(i.mnemonic == "bl" for i in ins):
         raise ValueError("unexpected code shape or inconsistent arm64e call signatures")
+    if calls:
+        verify_paths(ins)
     if sub != 0xc0000002:
         print("ABI flag differs from Apple kernel. Offline testing only.")
     return sub
