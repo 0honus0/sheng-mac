@@ -3,6 +3,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import paired_root
 import re
 import subprocess
 import tomllib
@@ -19,6 +20,7 @@ record = json.loads(source.with_suffix('.json').read_text())
 header = tree/'drivers/Adreno740/NativeAdrenoABI.h'
 if hashlib.sha256(header.read_bytes()).hexdigest() != record['adreno_abi_sha256']:
     raise SystemExit('Mismatched GPU ABI')
+paired_root.verify(source.parent, kernel.parent)
 raw = source.read_bytes()
 if hashlib.sha256(raw).hexdigest() != record['candidate_sha256']:
     raise SystemExit('Unexpected paired kernel')
@@ -38,6 +40,8 @@ args = ' '.join([install['args'], *install['confirm_args']])
 seal = kernel.with_name('kernel.macho.crypto-hmac.json')
 seal.unlink()
 kernel.write_bytes(raw)
+# Use the bundle generated alongside the Linux storage driver after matching the control.
+kernel.with_suffix('.macho.vroot').write_bytes(source.with_suffix('.macho.vroot').read_bytes())
 for script, opts in [('patch-xnu-entry-probe.py', ['--panic-screen', '--no-reset']),
                      ('seal-source-crypto-kernel.py', ['--kernel-args', args])]:
     result = subprocess.run(['python3', tree/'scripts'/script, kernel, *opts], cwd=tree,

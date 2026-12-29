@@ -87,7 +87,7 @@ jobs:
           git diff --stat
       - name: Check Data binding with synthetic metadata
         run: python3 downstream/tests/test-paired.py
-      - name: Bind the Data volume for an offline paired build
+      - name: Restore the installation Data identity and signed root policies
         if: contains(github.event.head_commit.message, '[paired]')
         env:
           ARTIFACT_PASSWORD: ${{ secrets.ARTIFACT_PASSWORD }}
@@ -378,6 +378,10 @@ jobs:
               with Path('../kernel-lab/kernel.macho').open('rb') as stream:
                   if hashlib.file_digest(stream, 'sha256').hexdigest() != record['candidate_sha256']:
                       raise SystemExit('Kernel metadata mismatch')
+              sys.path.insert(0, '../downstream/scripts')
+              import paired_root
+              paired_root.stage(Path('../kernel-lab'), Path(sys.argv[1]).parents[1] / 'tree',
+                                Path('../device/scripts/policies/macos-27.3-26C5035r'))
               subset = {k: record[k] for k in ('candidate_sha256', 'adreno_abi_sha256')}
               Path('../kernel-lab/kernel.json').write_text(json.dumps(subset))
           assert re.fullmatch('[a-f0-9]{64}', abi)
@@ -410,9 +414,9 @@ jobs:
           set -euo pipefail
           : "${ARTIFACT_PASSWORD:?}"
           cd kernel-lab
-          sha256sum kernel.json >> SHA256SUMS
+          sha256sum kernel.json kernel.macho.vroot owner-public.bin >> SHA256SUMS
           seven=$(command -v 7zz || command -v 7z)
-          "$seven" a -t7z -mhe=on -p"$ARTIFACT_PASSWORD" -bsp0 -mx=1 ../paired-xnu.7z kernel.macho kernel.json adreno.sha256 revisions.txt SHA256SUMS >/dev/null
+          "$seven" a -t7z -mhe=on -p"$ARTIFACT_PASSWORD" -bsp0 -mx=1 ../paired-xnu.7z kernel.macho kernel.json kernel.macho.vroot owner-public.bin adreno.sha256 revisions.txt SHA256SUMS >/dev/null
           "$seven" t -p"$ARTIFACT_PASSWORD" ../paired-xnu.7z >/dev/null
       - name: Save encrypted offline input for the macOS packaging job
         if: env.PAIRED == 'true'

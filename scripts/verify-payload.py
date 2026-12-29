@@ -1,5 +1,6 @@
 """Prove that the offline payload uses the paired kernel, original seed and current sidecars."""
 from pathlib import Path
+import paired_root
 import hashlib
 import json
 import os
@@ -47,6 +48,7 @@ def verify(work, lab, control, candidate, original):
             raise ValueError('Invalid payload component ' + key)
     if stable_adt((control / 'kernel.macho.adt').read_bytes()) != stable_adt((candidate / 'kernel.macho.adt').read_bytes()):
         raise ValueError('Device tree differs outside random-seed')
+    paired_root.verify(lab, control)
     policy = control / 'kernel.macho.vroot'
     if not policy.stat().st_size or digest(policy) != digest(candidate / policy.name):
         raise ValueError('Different root policy')
