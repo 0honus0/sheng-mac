@@ -289,4 +289,14 @@ jobs:
         if: failure()
         run: |
           df -h .
+          # The upstream driver prints only the last 5000 bytes, hiding Clang's first diagnostic.
+          python3 - <<'PY'
+          import re
+          from pathlib import Path
+          for path in Path('UniXNU/out').rglob('NativeHidInput.log'):
+              print('First HID compiler diagnostic and stack frames:')
+              for line in path.read_text(errors='replace').splitlines():
+                  if re.search(r'Assertion|assertion|fatal error:|error:|^LLVM ERROR|^Stack dump|^#[0-9]+ |^\d+\.\s.*(parser|token|\.cpp:|\.h:)|^PLEASE|^clang.*signal',line):
+                      print(line[:360])
+          PY
           find UniXNU/out -name '*.log' -type f -exec grep -hE '(^| )error:|fatal error:|No such file or directory|not found|undefined reference' {} + 2>/dev/null | cut -c 1-170 | tail -20 || true
