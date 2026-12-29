@@ -1,5 +1,7 @@
 # Source: https://github.com/UniXNU/UniXNU/pull/460 by Chengdong-Yu (8ab55f1ae1581a51aece451c93f03a63fd152c31)
-# Match Apple's arm64e kernel Block descriptors, as in TongHuaQWQ/xnu-linux-toolchain/toolchain/target-clang.
+# Apple USB timers pass signed Block descriptors to XNU. Without the cc1 option,
+# _Block_copy dereferences a signed pointer and panics during sheng camera startup.
+# Reference: https://github.com/TongHuaQWQ/xnu-linux-toolchain/blob/cac804b31641dcdd30f2751133d605ed50ea0718/toolchain/target-clang#L25-L40
 --- a/scripts/unixnu/kernel.py
 +++ b/scripts/unixnu/kernel.py
 @@ -96,16 +96,21 @@ def toolchain_path(path=None):

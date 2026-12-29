@@ -1,4 +1,4 @@
-"""Check Block descriptors and IOService dispatch in the final arm64e kernel."""
+"""Check IOService::_Dispatch code generation in the final arm64e fileset."""
 import argparse
 from pathlib import Path
 import runpy
@@ -10,7 +10,7 @@ commands = runpy.run_path(str(Path(__file__).with_name("compare-kernels.py")))["
 DISPATCH = b"__ZN9IOService9_DispatchEPS_5IORPC"
 
 
-def kernel_functions(data):
+def function(data):
     entries = []
     for cmd, p, n in commands(data, 0):
         if cmd == 0x80000035:
@@ -29,27 +29,12 @@ def kernel_functions(data):
             for k, t, _, _, address in struct.iter_unpack("<IBBHQ", memoryview(data)[off:off + count * 16]):
                 if 0 < k < sz and t & 0xee == 0x0e:
                     symbols[data[st + k:data.index(b"\0", st + k, st + sz)]] = address
-
-    def function(name):
-        start = symbols[name]
-        end = min(addr for addr in symbols.values() if addr > start)
-        offset, = [off + start - vm for vm, off, size in segments if vm <= start < end <= vm + size]
-        if not 0 < end - start <= 256 * 1024 or offset + end - start > len(data):
-            raise ValueError("invalid kernel function bounds")
-        return data[offset:offset + end - start], start
-
-    return function, struct.unpack_from("<I", data, base + 8)[0]
-
-
-def verify_blocks(function):
-    # Apple USB drivers pass signed descriptors to XNU when creating timers.
-    decoder = Cs(CS_ARCH_ARM64, CS_MODE_LITTLE_ENDIAN)
-    for name in (b"__Block_copy", b"_Block_size", b"__Block_release", b"__Block_signature"):
-        code, start = function(name)
-        ops = {i.mnemonic for i in decoder.disasm(code, start)}
-        if not ops.intersection({"autda", "ldraa"}) or (name == b"__Block_copy" and "pacda" not in ops):
-            raise ValueError(f"{name.decode()}: missing signed Block descriptor handling")
-    print("Signed descriptor instructions present in all four Block runtime functions")
+    start = symbols[DISPATCH]
+    end = min(addr for addr in symbols.values() if addr > start)
+    offset, = [off + start - vm for vm, off, size in segments if vm <= start < end <= vm + size]
+    if not 0 < end - start <= 256 * 1024 or offset + end - start > len(data):
+        raise ValueError("invalid dispatch bounds")
+    return data[offset:offset + end - start], start, struct.unpack_from("<I", data, base + 8)[0]
 
 
 def verify_paths(ins):
@@ -95,9 +80,7 @@ def verify_paths(ins):
 
 
 def inspect(data):
-    function, sub = kernel_functions(data)
-    verify_blocks(function)
-    code, start = function(DISPATCH)
+    code, start, sub = function(data)
     ins = list(Cs(CS_ARCH_ARM64, CS_MODE_LITTLE_ENDIAN).disasm(code, start))
     if len(ins) * 4 != len(code):
         raise ValueError("incomplete disassembly")

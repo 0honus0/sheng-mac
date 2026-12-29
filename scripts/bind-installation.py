@@ -24,6 +24,7 @@ def bind(config, identity):
 def restore_metadata(seven, archive, password, tmp, policies):
     # Same three signed policy sets as restore-seed.sh. The kernel build uses
     # their public key to generate RootAnchor.c before packaging starts.
+    # Restoring only the Data UUID led to a panic at SourceStorage.cpp:311.
     result = subprocess.run(
         [seven, "x", "-o" + str(tmp), "-bsp0", "-bso0", archive,
          "inputs.json", "package.manifest.json", "root-assets/policies/*"],
