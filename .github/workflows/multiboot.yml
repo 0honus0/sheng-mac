@@ -1,22 +1,20 @@
-name: sheng public macOS (encrypted downloads, auto-login)
-
-# Builds persistent multiboot artifacts for Xiaomi Pad 6S Pro (sheng):
-#   1. esp-bundle: /EFI/UniXNU/ tree (kernel, ADT, GPU addon, data.dbr, unixnu.toml
-#      with macOS, HyperOS, Debian, Fastboot, Restart, Power off + Windows 11 template)
-#      ready to copy onto the tablet's FAT32 `esp` partition.
-#   2. multiboot-uefi: uefi-payload.bin (BootShim + SILICIUM_UEFI.fd with ShengUfsBlockIoDxe
-#      and SPMI SDAM HyperOS/Fastboot actions), selector.bin (bare-metal AArch64 selector),
-#      pack-multiboot.py (wraps stock HyperOS boot.img -> persistent boot_a.img < 96 MiB),
-#      plus boot-<ram>gb.img for temporary fastboot boot testing.
-#   3. Optional root-storage.7z (userdata-root.img and its JSON report) when build_root_storage=true.
+name: Build sheng macOS
 
 on:
   workflow_dispatch:
     inputs:
+      version:
+        description: "UniXNU/UniXNU-sheng branch, tag or full commit (empty follows main)"
+        type: string
+        required: false
+      check_only:
+        description: "Check pinned sources, patches and seed recovery without building"
+        type: boolean
+        default: true
       runner:
         description: "GitHub macOS build host (target remains arm64)"
         type: choice
-        options: ["macos-15", "macos-26", "macos-15-intel"]
+        options: ["macos-15", "macos-26"]
         default: "macos-26"
       os:
         description: "OS profile"
@@ -53,11 +51,7 @@ on:
         type: string
         default: "15"
       build_root_storage:
-        description: "Also build the root image for a first install"
-        type: boolean
-        default: false
-      init_data:
-        description: "First install only. Leave off for an existing installation"
+        description: "Also build root storage using the original seed"
         type: boolean
         default: false
 
@@ -65,97 +59,55 @@ permissions:
   contents: read
 
 concurrency:
-  group: multiboot-autologin-${{ github.ref }}-${{ inputs.os }}-${{ inputs.page_size }}-${{ inputs.ram }}
-  cancel-in-progress: true
+  group: sheng-macos-${{ github.ref }}-${{ inputs.check_only }}
+  cancel-in-progress: false
 
 jobs:
   multiboot:
-    runs-on: ${{ inputs.runner || 'macos-15' }}
+    runs-on: ${{ inputs.check_only && 'ubuntu-latest' || inputs.runner }}
     timeout-minutes: 360
     env:
       HOMEBREW_NO_AUTO_UPDATE: 1
       UNIXNU_LAB_USER: ${{ inputs.username }}
-      INSTALL_SEED_KEY: sheng-installation-seed
+      WORK_DIR: UniXNU/out/sheng/macos-27.3-26C5035r/sheng_macos
     steps:
-      - name: resolve refs and validate inputs
-        id: refs
-        env:
-          ARTIFACT_PASSWORD: ${{ secrets.ARTIFACT_PASSWORD }}
-          INPUT_DATA_GIB: ${{ inputs.data_size_gib }}
-          INPUT_MENU_TIMEOUT: ${{ inputs.menu_timeout }}
-          INPUT_PART_LABEL: ${{ inputs.macos_part_label }}
-          INPUT_ROOT_STORAGE: ${{ inputs.build_root_storage }}
-          BRANCH_NAME: ${{ github.ref_name }}
-          OS_INPUT: ${{ inputs.os }}
-          PAGE_INPUT: ${{ inputs.page_size }}
-        run: |
-          if [[ ! "$UNIXNU_LAB_USER" =~ ^[a-z][a-z0-9_]{0,30}$ ]] || [[ "$UNIXNU_LAB_USER" =~ ^(root|daemon|nobody|guest|shared)$ ]]; then
-            echo "Choose a non-reserved lowercase account name starting with a letter." >&2
-            exit 1
-          fi
-          if [[ -z "$ARTIFACT_PASSWORD" ]]; then
-            echo "Set ARTIFACT_PASSWORD in repository secrets." >&2
-            exit 1
-          fi
-          if [ "$INPUT_PART_LABEL" != macos ] || [ "$INPUT_DATA_GIB" != 210 ] || [ "$OS_INPUT" != macos ]; then
-            echo "Unexpected partition, size or profile" >&2
-            exit 1
-          fi
-          if [ "$INPUT_ROOT_STORAGE" = "true" ] && [ "$OS_INPUT" != "macos" ]; then
-            echo "build_root_storage is only supported when os=macos" >&2
-            exit 1
-          fi
-          if ! [[ "$INPUT_DATA_GIB" =~ ^[1-9][0-9]*$ ]]; then
-            echo "data_size_gib must be a positive integer GiB, got '$INPUT_DATA_GIB'" >&2
-            exit 1
-          fi
-          if ! [[ "$INPUT_MENU_TIMEOUT" =~ ^[1-9][0-9]*$ ]]; then
-            echo "menu_timeout must be a positive integer, got '$INPUT_MENU_TIMEOUT'" >&2
-            exit 1
-          fi
-          if ! [[ "$INPUT_PART_LABEL" =~ ^[A-Za-z0-9_-]+$ ]]; then
-            echo "macos_part_label must be alphanumeric/underscore/hyphen, got '$INPUT_PART_LABEL'" >&2
-            exit 1
-          fi
-          UNIXNU_REF=45d3308c932cc32ee3b604900ed4e347a4ba59d1
-          NATIVEMETAL_REF=19d7e705ad716b3659908a7bc2eb7536de0b65e0
-          case "$OS_INPUT" in
-            macos)
-              OS_DIR="macos-27.3-26C5035r"
-              CFG_DIR=$([ "$PAGE_INPUT" = "4k" ] && echo "sheng_macos_4k" || echo "sheng_macos")
-              ;;
-            27)
-              OS_DIR="ipados-27.0.1-24A446"
-              CFG_DIR=$([ "$PAGE_INPUT" = "4k" ] && echo "sheng_ipados27_4k" || echo "sheng_ipados27")
-              ;;
-          esac
-          {
-            echo "unixnu_ref=$UNIXNU_REF"
-            echo "nativemetal_ref=$NATIVEMETAL_REF"
-            echo "os_dir=$OS_DIR"
-            echo "cfg_dir=$CFG_DIR"
-            echo "work_dir=UniXNU/out/sheng/$OS_DIR/$CFG_DIR"
-          } >> "$GITHUB_OUTPUT"
-
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
         with:
+          path: downstream
+          persist-credentials: false
+      - uses: actions/checkout@v6
+        with:
+          repository: UniXNU/UniXNU-sheng
+          ref: ${{ inputs.version || 'main' }}
           path: device
           submodules: recursive
-      - uses: actions/checkout@v4
+          persist-credentials: false
+      - name: Stage downstream files and resolve companion revisions
+        id: refs
+        env:
+          MENU_TIMEOUT: ${{ inputs.menu_timeout }}
+        run: |
+          [[ "$UNIXNU_LAB_USER" =~ ^[a-z][a-z0-9_]{0,30}$ ]] || exit 1
+          [[ "$MENU_TIMEOUT" =~ ^[1-9][0-9]*$ ]] || exit 1
+          python3 downstream/scripts/prepare.py
+      - uses: actions/checkout@v6
         with:
+          persist-credentials: false
           repository: UniXNU/UniXNU
           ref: ${{ steps.refs.outputs.unixnu_ref }}
           path: UniXNU
           submodules: recursive
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
         with:
+          persist-credentials: false
           repository: UniXNU/NativeMetal
           ref: ${{ steps.refs.outputs.nativemetal_ref }}
           path: NativeMetal
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
         with:
+          persist-credentials: false
           repository: UniXNU/uefi-sheng
-          ref: f8cd5789f33614fabee0901fbb512b050efbaa58
+          ref: ${{ steps.refs.outputs.uefi_ref }}
           path: uefi-sheng
           submodules: false
 
@@ -172,7 +124,12 @@ jobs:
           PY
           aks=$(git -C UniXNU/drivers/AppleKeyStoreState rev-parse HEAD)
           echo "AppleKeyStoreState $aks"
-          test "$aks" = 25b0619fcd700be9e3d0289c7a6b7404a6f69df5
+          test "$aks" = "$(git -C UniXNU rev-parse HEAD:drivers/AppleKeyStoreState)"
+          test -s UniXNU/profiles/os/macos-27.3-26C5035r/profile.toml
+          for dir in downstream device UniXNU NativeMetal uefi-sheng; do
+            echo "$dir $(git -C "$dir" rev-parse HEAD)" >> "$GITHUB_STEP_SUMMARY"
+          done
+          echo "AppleKeyStoreState $aks" >> "$GITHUB_STEP_SUMMARY"
 
       - name: apply multiboot UEFI and ShengUfs patches
         run: |
@@ -189,7 +146,18 @@ jobs:
             --device device \
             --macos-part "${{ inputs.macos_part_label }}"
 
+      - name: Restore and validate the fixed release seed
+        env:
+          ARTIFACT_PASSWORD: ${{ secrets.ARTIFACT_PASSWORD }}
+          PLATFORM_ID: ${{ secrets.UNIXNU_UNIQUE_CHIP_ID }}
+        run: |
+          if [[ "$RUNNER_OS" == macOS ]]; then
+            command -v 7zz >/dev/null || brew install sevenzip
+          fi
+          bash downstream/scripts/restore-seed.sh
+
       - name: select Xcode
+        if: ${{ !inputs.check_only }}
         run: |
           XCODE_DEV=""
           if [ -d "/Applications/Xcode_26.6.app/Contents/Developer" ]; then
@@ -208,6 +176,7 @@ jobs:
           DEVELOPER_DIR="$XCODE_DEV" xcrun --sdk iphoneos --show-sdk-version
 
       - name: tools
+        if: ${{ !inputs.check_only }}
         run: |
           brew install dtc llvm lld cmake mtools ninja bison pkgconf rustup blacktop/tap/ipsw unifdef zstd openssl@3 glslang
           LLVM_PREFIX=$(brew --prefix llvm)
@@ -243,83 +212,8 @@ jobs:
           rustup toolchain install "$RUST_CHANNEL" --profile minimal --component rust-src
           rustup default "$RUST_CHANNEL"
 
-      - name: Prepare encrypted installation backup
-        run: |
-          command -v 7zz >/dev/null || brew install sevenzip
-
-      - name: Restore encrypted Data seed and root verification files
-        id: data-cache
-        uses: actions/cache/restore@v4
-        with:
-          path: installation-seed.7z
-          key: ${{ env.INSTALL_SEED_KEY }}
-
-      - name: Validate platform ID and recover original seed
-        env:
-          ARTIFACT_PASSWORD: ${{ secrets.ARTIFACT_PASSWORD }}
-          BUILD_ROOT: ${{ inputs.build_root_storage }}
-          PLATFORM_ID: ${{ secrets.UNIXNU_UNIQUE_CHIP_ID }}
-          INIT_DATA: ${{ inputs.init_data }}
-          WORK_DIR: ${{ steps.refs.outputs.work_dir }}
-        run: |
-          [[ "$PLATFORM_ID" =~ ^[0-9a-fA-F]{8}$ ]] || { echo "Set an 8-hex platform ID"; exit 1; }
-          if [ "${{ steps.data-cache.outputs.cache-hit }}" = true ] && [ ! -s installation-seed.7z ]; then
-            echo "Seed cache reported a hit without a usable archive. Stopping." >&2
-            exit 1
-          fi
-          if [ -f installation-seed.7z ]; then
-            [ "${{ steps.data-cache.outputs.cache-hit }}" = true ] || { echo "Unexpected partial cache match"; exit 1; }
-            mkdir -p "$WORK_DIR/runtime"
-            7zz x -p"$ARTIFACT_PASSWORD" -orestored installation-seed.7z >/dev/null
-            test -s restored/data.dbr
-            test -s restored/inputs.json
-            grep -Fqx "macOS account $UNIXNU_LAB_USER" restored/revisions.txt || {
-              echo "Use the original installation account. This workflow never creates a second seed for another user." >&2
-              exit 1
-            }
-            cp restored/data.dbr restored/inputs.json "$WORK_DIR/runtime/"
-            cp -R restored/root-assets .
-            for vol in OS SystemOS App; do
-              test -s "root-assets/tables/$vol.bin"
-              for f in manifest.header.bin trusted-key.bin verification.json; do
-                test -s "root-assets/policies/$vol/$f"
-              done
-            done
-            cp -R root-assets/policies "$WORK_DIR/policies"
-            cp -R root-assets/policies/. device/scripts/policies/macos-27.3-26C5035r/
-          elif [ "$INIT_DATA" != true ] || [ "$BUILD_ROOT" != true ]; then
-            echo "No encrypted installation backup. Only a first install may enable both init_data and build_root_storage." >&2
-            exit 1
-          fi
-
-      - name: Prepare first-install Data and matching root verification tables
-        if: steps.data-cache.outputs.cache-hit != 'true'
-        working-directory: UniXNU
-        env:
-          UNIXNU_ROOT: ${{ github.workspace }}/UniXNU
-          UNIXNU_LAB_PASSWORD: ${{ secrets.UNIXNU_LAB_PASSWORD }}
-          WORK_DIR: ${{ steps.refs.outputs.work_dir }}
-        run: |
-          : "${UNIXNU_LAB_PASSWORD:?Set UNIXNU_LAB_PASSWORD}"
-          df -h "$GITHUB_WORKSPACE"
-          ./unixnu defconfig sheng_macos_defconfig -D ../device --os macos-27
-          ./unixnu fetch --os macos-27
-          python3 ../device/scripts/prepare-macos-install.py >"$RUNNER_TEMP/prep.log" 2>&1 || {
-            echo "Root policy preparation failed. Detailed logs withheld from public output." >&2
-            exit 1
-          }
-          work="$GITHUB_WORKSPACE/$WORK_DIR"
-          test -s "$work/runtime/data.dbr"
-          mkdir -p ../root-assets/tables
-          for vol in OS SystemOS App; do
-            mkdir -p "../root-assets/policies/$vol"
-            for f in manifest.header.bin trusted-key.bin verification.json; do
-              cp "$work/policies/$vol/$f" "../root-assets/policies/$vol/"
-            done
-            cp "$work/tree/build/verified-root-$vol/hashes.bin" "../root-assets/tables/$vol.bin"
-          done
-
       - name: package payload and UEFI
+        if: ${{ !inputs.check_only }}
         working-directory: device
         env:
           # The Debian EFI stub on this tablet is unsigned.
@@ -346,12 +240,11 @@ jobs:
             exit 1
           }
 
-      - name: verify original Data seed and collect private recovery files
-        env:
-          WORK_DIR: ${{ steps.refs.outputs.work_dir }}
+      - name: Verify the packaged seed against the original
+        if: ${{ !inputs.check_only }}
         run: |
           python3 - <<'PY'
-          import hashlib, json, os, pathlib, shutil
+          import hashlib, json, os, pathlib
           work = pathlib.Path(os.environ['WORK_DIR'])
           seed = work / 'runtime/data.dbr'
           meta = work / 'runtime/inputs.json'
@@ -376,49 +269,17 @@ jobs:
                   if actual.read_bytes() != (policy / filename).read_bytes():
                       raise SystemExit('Mismatched root policy: ' + vol)
           saved = pathlib.Path('restored/inputs.json')
-          if saved.exists():
+          if not saved.exists():
+              raise SystemExit("Missing original Data metadata")
+          else:
               original = json.loads(saved.read_text())
               if sha != original['inputs']['data_ramdisk']['sha256'] or data['data_volume_uuid'] != original['data_volume_uuid']:
                   raise SystemExit('Refusing to replace the original installation seed')
-          dst = pathlib.Path('private-seed')
-          dst.mkdir()
-          shutil.copytree(assets, dst / 'root-assets')
-          for src in (seed, meta, manifest):
-              shutil.copyfile(src, dst / src.name)
           PY
-          for dir in device UniXNU NativeMetal uefi-sheng; do
-            echo "$dir $(git -C "$dir" rev-parse HEAD)"
-          done > private-seed/revisions.txt
-          echo "macOS account $UNIXNU_LAB_USER" >> private-seed/revisions.txt
-
-      - name: Encrypt and test installation backup
-        if: steps.data-cache.outputs.cache-hit != 'true'
-        env:
-          ARTIFACT_PASSWORD: ${{ secrets.ARTIFACT_PASSWORD }}
-        run: |
-          (cd private-seed && 7zz a -t7z -mhe=on -p"$ARTIFACT_PASSWORD" -bsp0 -mx=1 ../new-seed.7z data.dbr inputs.json package.manifest.json revisions.txt root-assets)
-          7zz t -p"$ARTIFACT_PASSWORD" new-seed.7z >/dev/null
-          mv -f new-seed.7z installation-seed.7z
-
-      - uses: actions/cache/save@v4
-        if: steps.data-cache.outputs.cache-hit != 'true'
-        with:
-          path: installation-seed.7z
-          key: ${{ env.INSTALL_SEED_KEY }}
-
-      - name: Encrypted installation seed
-        uses: actions/upload-artifact@v4
-        with:
-          name: installation-seed-macos-16k-12gb
-          path: installation-seed.7z
-          compression-level: 0
-          retention-days: 1
-          if-no-files-found: error
 
       - name: build selector, BootShim+FD, and stage ESP bundle
+        if: ${{ !inputs.check_only }}
         env:
-          WORK_DIR: ${{ steps.refs.outputs.work_dir }}
-          INIT_DATA: ${{ inputs.init_data }}
           MENU_TIMEOUT: ${{ inputs.menu_timeout }}
           RAM_TARGET: ${{ inputs.ram }}
         run: |
@@ -489,22 +350,22 @@ jobs:
           """
           if 'action = "android"' not in text:
               text = text.rstrip() + "\n" + "\n".join(line.lstrip() for line in multiboot_entries.strip().splitlines()) + "\n"
-          if os.environ['INIT_DATA'] == 'false':
-              import tomllib
-              header, *blocks = re.split(r'(?m)^\[\[entry\]\]', text)
-              entries = {tomllib.loads(b)['id']: b for b in blocks}
-              header = header.replace('default = "xnu"', 'default = "android"')
-              order = ['android', 'xnu', 'debian', 'fastboot', 'reset', 'shutdown']
-              text = header + ''.join('[[entry]]' + entries[key].rstrip() + '\n' for key in order)
-              cfg = tomllib.loads(text)
-              if cfg['boot']['default'] != 'android' or 'data-reset=' in text or cfg['boot']['timeout'] != timeout:
-                  raise SystemExit('Unsafe update menu')
-              print('Update menu verified:', order, timeout)
+          import tomllib
+          header, *blocks = re.split(r'(?m)^\[\[entry\]\]', text)
+          entries = {tomllib.loads(b)['id']: b for b in blocks}
+          header = header.replace('default = "xnu"', 'default = "android"')
+          order = ['android', 'xnu', 'debian', 'fastboot', 'reset', 'shutdown']
+          text = header + ''.join('[[entry]]' + entries[key].rstrip() + '\n' for key in order)
+          cfg = tomllib.loads(text)
+          if cfg['boot']['default'] != 'android' or 'data-reset=' in text or cfg['boot']['timeout'] != timeout:
+              raise SystemExit('Unsafe update menu')
+          print('Update menu verified:', order, timeout)
           toml_path.write_text(text, encoding='utf-8', newline='\n')
           print("Updated ESP unixnu.toml with HyperOS and Fastboot actions")
           PY
 
       - name: Encrypt boot files
+        if: ${{ !inputs.check_only }}
         env:
           ARTIFACT_PASSWORD: ${{ secrets.ARTIFACT_PASSWORD }}
         run: |
@@ -514,7 +375,8 @@ jobs:
           done
 
       - name: multiboot UEFI and selector
-        uses: actions/upload-artifact@v4
+        if: ${{ !inputs.check_only }}
+        uses: actions/upload-artifact@v7
         with:
           name: multiboot-uefi-${{ inputs.os }}-${{ inputs.page_size }}-${{ inputs.ram }}
           retention-days: 1
@@ -522,7 +384,8 @@ jobs:
           path: multiboot-uefi.7z
 
       - name: ESP bundle
-        uses: actions/upload-artifact@v4
+        if: ${{ !inputs.check_only }}
+        uses: actions/upload-artifact@v7
         with:
           name: esp-bundle-${{ inputs.os }}-${{ inputs.page_size }}-${{ inputs.ram }}
           retention-days: 1
@@ -530,10 +393,8 @@ jobs:
           path: esp-bundle.7z
 
       - name: build root storage
-        if: inputs.build_root_storage && inputs.os == 'macos'
+        if: ${{ !inputs.check_only && inputs.build_root_storage }}
         working-directory: UniXNU
-        env:
-          WORK_DIR: ${{ steps.refs.outputs.work_dir }}
         run: |
           python3 - <<'PY'
           import os, subprocess, sys
@@ -549,10 +410,9 @@ jobs:
           subprocess.run(['./unixnu', 'build', 'userdata', '-D', '../device', '--os', 'macos-27', *objects], check=True)
           PY
       - name: Compress and encrypt root image
-        if: inputs.build_root_storage && inputs.os == 'macos'
+        if: ${{ !inputs.check_only && inputs.build_root_storage }}
         env:
           ARTIFACT_PASSWORD: ${{ secrets.ARTIFACT_PASSWORD }}
-          WORK_DIR: ${{ steps.refs.outputs.work_dir }}
         run: |
           cd "$WORK_DIR/userdata"
           test -s userdata-root.img && test -s userdata-root.json || exit 1
@@ -560,8 +420,8 @@ jobs:
           7zz t -p"$ARTIFACT_PASSWORD" "$GITHUB_WORKSPACE/root-storage.7z" >/dev/null
 
       - name: root storage
-        if: inputs.build_root_storage && inputs.os == 'macos'
-        uses: actions/upload-artifact@v4
+        if: ${{ !inputs.check_only && inputs.build_root_storage }}
+        uses: actions/upload-artifact@v7
         with:
           name: root-storage-${{ inputs.os }}-${{ inputs.page_size }}
           compression-level: 0
