@@ -70,6 +70,11 @@ jobs:
           # Add equivalent LP64 host definitions only in the test compiler invocation.
           sed -i "s/'clang','-std=c11'/'clang','-std=c11','-D_GNU_SOURCE','-Duser_addr_t=uintptr_t','-Duser_ssize_t=int64_t'/g" device/scripts/check-boot-watchdog-policy.py
           (cd device && python3 scripts/check-boot-watchdog-policy.py)
+      - name: Set up the official Linux host dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends build-essential pkg-config ninja-build python3-dev libssl-dev zlib1g-dev libbsd-dev uuid-dev llvm-dev libclang-dev device-tree-compiler git patch flex bison bzip2 cpio rsync curl wget ca-certificates tcsh unifdef cmake clang lld mtools libtool automake autoconf libxml2-dev liblzma-dev libzstd-dev
+          python3 UniXNU/scripts/linux/setup-toolchain.py --check
       - name: Build selector and BootShim as a separate Linux control
         run: |
           clang --version | head -1
@@ -81,11 +86,6 @@ jobs:
           llvm-objcopy -O binary BootShim.elf BootShim.bin
           wc -c selector.bin BootShim.bin | tee -a "$GITHUB_STEP_SUMMARY"
           sha256sum selector.bin BootShim.bin | tee -a "$GITHUB_STEP_SUMMARY"
-      - name: Set up the official Linux host dependencies
-        run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y --no-install-recommends build-essential pkg-config ninja-build python3-dev libssl-dev zlib1g-dev libbsd-dev uuid-dev llvm-dev libclang-dev device-tree-compiler git patch flex bison bzip2 cpio rsync curl wget ca-certificates tcsh unifdef cmake clang lld mtools libtool automake autoconf libxml2-dev liblzma-dev libzstd-dev
-          python3 UniXNU/scripts/linux/setup-toolchain.py --check
       - name: Probe unmodified Linux build before installing the cross toolchain
         id: probe
         working-directory: UniXNU
@@ -107,6 +107,24 @@ jobs:
             echo "$triple"
             llvm-readobj --file-headers "$triple.o" | grep -E 'CpuType|CpuSubType|FileType'
           done
+      - name: Compare controls using the same LLVM release as the macOS host
+        if: "!contains(github.event.head_commit.message, '[full]')"
+        run: |
+          curl -fsSL --retry 2 https://github.com/llvm/llvm-project/releases/download/llvmorg-23.1.7/LLVM-23.1.7-Linux-X64.tar.zst -o "$RUNNER_TEMP/llvm23.tar.zst"
+          (cd "$RUNNER_TEMP" && echo 'bfee2ae6c504a25959214f4af7bfaa7e29b4aaef54f98f59daa3385449c5baf0  llvm23.tar.zst' | sha256sum -c -)
+          mkdir -p "$RUNNER_TEMP/llvm23"
+          tar --zstd -xf "$RUNNER_TEMP/llvm23.tar.zst" --strip-components=1 -C "$RUNNER_TEMP/llvm23"
+          export PATH="$RUNNER_TEMP/llvm23/bin:$PATH"
+          clang --version | grep '23\.1\.7'
+          clang --version | head -1
+          ld.lld --version
+          clang --target=aarch64-none-elf -std=c11 -O2 -ffreestanding -fno-builtin -fno-stack-protector -fno-unwind-tables -fno-asynchronous-unwind-tables -fno-pic -fno-pie -fno-jump-tables -mgeneral-regs-only -mstrict-align -mcmodel=tiny -mbranch-protection=none -fno-zero-initialized-in-bss -Wall -Wextra -Werror -c device/firmware/selector/selector.c -o selector.o
+          ld.lld -nostdlib -static --image-base=0x0 -Ttext=0x0 -e 0x0 -o selector.elf selector.o
+          llvm-objcopy -O binary -j .text selector.elf selector.bin
+          clang --target=aarch64-linux-gnu -c uefi-sheng/BootShim/BootShim.S -o BootShim.elf -DREQUIRES_KERNEL_HEADER=1 -DFD_BASE=0xA7100000 -DFD_SIZE=0x300000
+          llvm-objcopy -O binary BootShim.elf BootShim.bin
+          wc -c selector.bin BootShim.bin | tee -a "$GITHUB_STEP_SUMMARY"
+          sha256sum selector.bin BootShim.bin | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Verify the quick check reached cross toolchain detection
         if: "!contains(github.event.head_commit.message, '[full]')"
         run: |
