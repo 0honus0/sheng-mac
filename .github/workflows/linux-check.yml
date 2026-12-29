@@ -1,0 +1,150 @@
+name: Check sheng macOS on Linux
+
+on:
+  push:
+    branches: [lab/linux-kernel-20261229]
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Optional UniXNU-sheng ref (empty selects latest main)"
+        type: string
+        required: false
+        default: ""
+      llvm_23:
+        description: "Use LLVM 23.1.7 to match previous macOS builds (1.2 GB download)"
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  preflight:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    defaults:
+      run:
+        shell: bash
+    env:
+      UNIXNU_PAGE_SIZE: "16384"
+      UNIXNU_GPU_BACKEND: native
+      SHENG_RAM_GB: "12"
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          path: downstream
+          persist-credentials: false
+      - uses: actions/checkout@v6
+        with:
+          path: device
+          repository: UniXNU/UniXNU-sheng
+          ref: ${{ inputs.version || 'main' }}
+          submodules: recursive
+          persist-credentials: false
+      - name: Match the current device source and companion revisions
+        id: refs
+        run: |
+          python3 downstream/scripts/prepare.py
+          python3 -m unittest discover -v -s downstream/tests
+      - uses: actions/checkout@v6
+        with:
+          path: UniXNU
+          repository: UniXNU/UniXNU
+          ref: ${{ steps.refs.outputs.unixnu_ref }}
+          submodules: recursive
+          persist-credentials: false
+      - uses: actions/checkout@v6
+        with:
+          path: NativeMetal
+          repository: UniXNU/NativeMetal
+          ref: ${{ steps.refs.outputs.nativemetal_ref }}
+          persist-credentials: false
+      - uses: actions/checkout@v6
+        with:
+          path: uefi-sheng
+          repository: UniXNU/uefi-sheng
+          ref: ${{ steps.refs.outputs.uefi_ref }}
+          persist-credentials: false
+      - name: Verify sources and apply the multiboot patches
+        run: |
+          test "$(git -C UniXNU rev-parse HEAD)" = "${{ steps.refs.outputs.unixnu_ref }}"
+          test "$(git -C NativeMetal rev-parse HEAD)" = "${{ steps.refs.outputs.nativemetal_ref }}"
+          test "$(git -C uefi-sheng rev-parse HEAD)" = "${{ steps.refs.outputs.uefi_ref }}"
+          test "$(git -C UniXNU/drivers/AppleKeyStoreState rev-parse HEAD)" = "$(git -C UniXNU rev-parse HEAD:drivers/AppleKeyStoreState)"
+          echo 'Linux preflight only. No XNU, firmware or image is packaged.' >> "$GITHUB_STEP_SUMMARY"
+          for repo in downstream device UniXNU NativeMetal uefi-sheng UniXNU/drivers/AppleKeyStoreState; do
+            echo "- $repo $(git -C "$repo" rev-parse HEAD)" | tee -a "$GITHUB_STEP_SUMMARY"
+          done
+          echo "NATIVE_METAL_DIR=$PWD/NativeMetal" >> "$GITHUB_ENV"
+          echo "UNIXNU_NATIVEMETAL_DIR=$PWD/NativeMetal" >> "$GITHUB_ENV"
+          python3 device/scripts/patch-uefi-multiboot.py \
+            --unixnu UniXNU --uefi uefi-sheng --device device --macos-part macos
+
+      - name: Run the upstream kernel input checks for macOS 27
+        working-directory: UniXNU
+        run: |
+          ./unixnu defconfig sheng_macos_defconfig -D ../device --os macos-27
+          # Call the same preparation and preflight as cmd_build, stopping before compilation.
+          PYTHONPATH=scripts python3 - <<'PY'
+          import os
+          from unixnu import cli, kernel
+          ctx = cli.Context(cli.parser().parse_args(["build", "kernel", "-D", "../device", "--os", "macos-27"]))
+          ctx.refuse_example()
+          if not ctx.need_config().get("XNU_ARM64_16K_PAGES"):
+              raise SystemExit("Expected the 16 KiB sheng configuration")
+          cli.prepare(ctx, ["kernel"])
+          kernel.preflight(ctx)
+          if not ctx.component_specs:
+              raise SystemExit("No components selected")
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as summary:
+              print(f"\nKernel inputs checked for {len(ctx.component_specs)} components.", file=summary)
+          PY
+
+      - name: Run boot flag and launch policy host tests
+        working-directory: device
+        run: |
+          make -C firmware/selector test CC=clang
+          # The Darwin syscall stand-ins need these types and glibc declarations on Linux.
+          # Scope the definitions to this host test, leaving device sources untouched.
+          export HOST_CLANG="$(command -v clang)"
+          mkdir "$RUNNER_TEMP/host-test"
+          cat > "$RUNNER_TEMP/host-test/clang" <<'SH'
+          #!/bin/bash
+          exec "$HOST_CLANG" -D_GNU_SOURCE -Duser_addr_t=uintptr_t -Duser_ssize_t=int64_t "$@"
+          SH
+          chmod +x "$RUNNER_TEMP/host-test/clang"
+          PATH="$RUNNER_TEMP/host-test:$PATH" python3 scripts/check-boot-watchdog-policy.py
+          jq -e '.passed == true' build/cpu-desktop/watchdog-policy/report.json
+
+      - name: Install the Ubuntu linker
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends lld llvm
+
+      - name: Select the optional LLVM 23.1.7 reference toolchain
+        if: inputs.llvm_23 || github.event_name == 'push'
+        run: |
+          curl -fsSL --retry 2 https://github.com/llvm/llvm-project/releases/download/llvmorg-23.1.7/LLVM-23.1.7-Linux-X64.tar.zst -o "$RUNNER_TEMP/llvm23.tar.zst"
+          (cd "$RUNNER_TEMP" && echo 'bfee2ae6c504a25959214f4af7bfaa7e29b4aaef54f98f59daa3385449c5baf0  llvm23.tar.zst' | sha256sum -c -)
+          mkdir -p "$RUNNER_TEMP/llvm23"
+          set -o pipefail
+          zstd --long=30 -dc "$RUNNER_TEMP/llvm23.tar.zst" | tar -xf - -C "$RUNNER_TEMP/llvm23"
+          bindir=$(find "$RUNNER_TEMP/llvm23" -path '*/bin/clang' -printf '%h\n' -quit)
+          test -n "$bindir"
+          "$bindir/clang" --version | grep '23\.1\.7'
+          echo "$bindir" >> "$GITHUB_PATH"
+
+      - name: Build and hash selector and BootShim
+        run: |
+          clang --version | sed -n '1p' | tee -a "$GITHUB_STEP_SUMMARY"
+          ld.lld --version | tee -a "$GITHUB_STEP_SUMMARY"
+          make -C device/firmware/selector all AARCH64_CC="clang --target=aarch64-none-elf" \
+            AARCH64_LD="ld.lld --image-base=0x0" AARCH64_OBJCOPY=llvm-objcopy AARCH64_OBJDUMP=llvm-objdump
+          cp device/firmware/selector/build/selector.bin .
+          clang --target=aarch64-linux-gnu -c uefi-sheng/BootShim/BootShim.S \
+            -o BootShim.elf -DREQUIRES_KERNEL_HEADER=1 -DFD_BASE=0xA7100000 -DFD_SIZE=0x300000
+          llvm-objcopy -O binary BootShim.elf BootShim.bin
+          test -s selector.bin
+          test -s BootShim.bin
+          wc -c selector.bin BootShim.bin | tee -a "$GITHUB_STEP_SUMMARY"
+          sha256sum selector.bin BootShim.bin | tee -a "$GITHUB_STEP_SUMMARY"
