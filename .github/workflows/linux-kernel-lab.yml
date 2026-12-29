@@ -279,6 +279,15 @@ jobs:
           prefix=$(brew --prefix llvm)
           test "$prefix/bin/llvm-objcopy" -ef "$(command -v llvm-objcopy)"
           "$prefix/bin/llvm-objcopy" --version
+      - name: Prepare device sources and verify firmware as in upstream package.sh
+        run: |
+          set -euo pipefail
+          fetch=device/drivers/Ath12kWifi/tools/fetch-sources.py
+          if [[ -f "$fetch" && ! -d device/drivers/Ath12kWifi/deps/linux ]]; then
+            python3 "$fetch"
+          fi
+          python3 device/scripts/extract-files.py --device "$PWD/device"
+          python3 device/scripts/extract-files.py --device "$PWD/device" --check
       - name: Generate Linux HID headers from the selected IOHIDFamily
         run: python3 downstream/scripts/linux-hid-headers.py
       - name: Build XNU for macOS 27.3 and 16K sheng
