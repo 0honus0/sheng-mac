@@ -1,0 +1,136 @@
+name: Reuse macOS runtime for Linux XNU
+on:
+  push:
+    branches: [lab/linux-kernel-20261229]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  package:
+    if: startsWith(github.event.head_commit.message, '[repack-linux] ')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          path: downstream
+          persist-credentials: false
+      - name: Verify the paired Linux run in this repository
+        id: source
+        env:
+          GH_TOKEN: ${{ github.token }}
+          MESSAGE: ${{ github.event.head_commit.message }}
+        run: |
+          set -eu
+          read -r _ run _ <<< "$MESSAGE"
+          [[ $run =~ ^[0-9]+$ ]]
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run" > "$RUNNER_TEMP/source.json"
+          python3 - <<'PY'
+          import json, os
+          from pathlib import Path
+          run = json.loads((Path(os.environ['RUNNER_TEMP']) / 'source.json').read_text())
+          if (run['head_repository']['full_name'] != os.environ['GITHUB_REPOSITORY']
+              or run['head_branch'] != os.environ['GITHUB_REF_NAME'] or run['event'] != 'push'
+              or run['path'] != '.github/workflows/linux-kernel-lab.yml' or run['conclusion'] != 'success'
+              or '[paired]' not in run['head_commit']['message']):
+              raise SystemExit('Expected a successful paired Linux build on this branch')
+          with open(os.environ['GITHUB_OUTPUT'], 'a') as out:
+              print('id=' + str(run['id']), file=out)
+              print('revision=' + run['head_sha'], file=out)
+          PY
+      - uses: actions/download-artifact@v6
+        with:
+          name: paired-offline-xnu
+          github-token: ${{ github.token }}
+          run-id: ${{ steps.source.outputs.id }}
+      - name: Verify Linux build records and resolve the matching device revision
+        id: linux
+        env:
+          ARTIFACT_PASSWORD: ${{ secrets.ARTIFACT_PASSWORD }}
+          REVISION: ${{ steps.source.outputs.revision }}
+        run: |
+          set -eu
+          seven=$(command -v 7zz || command -v 7z)
+          "$seven" x -p"$ARTIFACT_PASSWORD" -okernel-lab paired-xnu.7z >/dev/null 2>&1
+          cd kernel-lab
+          shasum -a 256 -c SHA256SUMS
+          grep -Fxq "downstream $REVISION" revisions.txt
+          revision=$(awk '$1=="device"{print $2}' revisions.txt)
+          [[ $revision =~ ^[0-9a-f]{40}$ ]]
+          echo "device=$revision" >> "$GITHUB_OUTPUT"
+      - name: Match source revisions to the existing macOS runtime
+        id: pair
+        env:
+          GH_TOKEN: ${{ github.token }}
+          MESSAGE: ${{ github.event.head_commit.message }}
+        run: |
+          read -r _ _ control _ <<< "$MESSAGE"
+          [[ $control =~ ^[0-9]+$ ]]
+          [[ $(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$control" --jq '.path+":"+ .conclusion+":"+ .head_branch') == '.github/workflows/macos.yml:success:main' ]]
+          gh run view "$control" -R "$GITHUB_REPOSITORY" --log > "$RUNNER_TEMP/control.log"
+          while read -r name revision; do
+            [[ $name == downstream ]] && continue
+            grep -Fq "$revision" "$RUNNER_TEMP/control.log"
+            echo "$name=$revision" >> "$GITHUB_OUTPUT"
+          done < kernel-lab/revisions.txt
+          echo "control=$control" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@v6
+        with:
+          repository: UniXNU/UniXNU
+          ref: ${{ steps.pair.outputs.UniXNU }}
+          path: UniXNU
+          persist-credentials: false
+      - uses: actions/checkout@v6
+        with:
+          repository: UniXNU/uefi-sheng
+          ref: ${{ steps.pair.outputs.uefi-sheng }}
+          path: uefi-sheng
+          persist-credentials: false
+      - uses: actions/checkout@v6
+        with:
+          repository: UniXNU/UniXNU-sheng
+          ref: ${{ steps.pair.outputs.device }}
+          path: device
+          persist-credentials: false
+      - uses: actions/download-artifact@v6
+        with:
+          name: esp-bundle-macos-16k-12gb
+          github-token: ${{ github.token }}
+          run-id: ${{ steps.pair.outputs.control }}
+      - name: Reuse the macOS runtime and run the upstream payload steps on a fresh kernel copy
+        env:
+          ARTIFACT_PASSWORD: ${{ secrets.ARTIFACT_PASSWORD }}
+        run: |
+          set -eo pipefail
+          git -C UniXNU submodule update --init drivers/Adreno740
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends clang llvm lld
+          seven=$(command -v 7zz || command -v 7z)
+          "$seven" x -p"$ARTIFACT_PASSWORD" -ocontrol esp-bundle.7z >/dev/null 2>&1
+          mkdir offline
+          cp -r control/EFI offline/
+          unset ARTIFACT_PASSWORD
+          python3 downstream/scripts/repack.py
+          cp kernel-lab/revisions.txt offline/
+          echo 'Offline comparison. Not hardware tested.' > offline/README.txt
+          python3 downstream/scripts/compare-kernels.py control/EFI/UniXNU/Payloads/kernel.macho \
+            offline/EFI/UniXNU/Payloads/kernel.macho | tee offline/comparison.json || echo "REVIEW=1" >> "$GITHUB_ENV"
+      - name: Encrypt the offline package
+        env:
+          ARTIFACT_PASSWORD: ${{ secrets.ARTIFACT_PASSWORD }}
+        run: |
+          set -eu
+          seven=$(command -v 7zz || command -v 7z)
+          (cd offline && "$seven" a -mhe=on -mx=1 -p"$ARTIFACT_PASSWORD" ../offline.7z . >/dev/null)
+          "$seven" t -p"$ARTIFACT_PASSWORD" offline.7z >/dev/null
+      - uses: actions/upload-artifact@v7
+        with:
+          name: encrypted-offline-comparison
+          retention-days: 3
+          if-no-files-found: error
+          path: offline.7z
+      - name: Reject incompatible offline comparisons
+        if: env.REVIEW == '1'
+        run: |
+          echo 'Comparison failed. This encrypted artifact is only for offline diagnosis.'
+          exit 1
