@@ -10,17 +10,13 @@ on:
         type: string
         required: false
         default: ""
-      llvm_23:
-        description: "Use LLVM 23.1.7 to match previous macOS builds (1.2 GB download)"
-        type: boolean
-        default: false
 
 permissions:
   contents: read
 
 jobs:
   preflight:
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-latest
     timeout-minutes: 15
     defaults:
       run:
@@ -120,19 +116,6 @@ jobs:
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends lld llvm
-
-      - name: Select the optional LLVM 23.1.7 reference toolchain
-        if: inputs.llvm_23
-        run: |
-          curl -fsSL --retry 2 https://github.com/llvm/llvm-project/releases/download/llvmorg-23.1.7/LLVM-23.1.7-Linux-X64.tar.zst -o "$RUNNER_TEMP/llvm23.tar.zst"
-          (cd "$RUNNER_TEMP" && echo 'bfee2ae6c504a25959214f4af7bfaa7e29b4aaef54f98f59daa3385449c5baf0  llvm23.tar.zst' | sha256sum -c -)
-          mkdir -p "$RUNNER_TEMP/llvm23"
-          set -o pipefail
-          zstd --long=30 -dc "$RUNNER_TEMP/llvm23.tar.zst" | tar -xf - -C "$RUNNER_TEMP/llvm23"
-          bindir=$(find "$RUNNER_TEMP/llvm23" -path '*/bin/clang' -printf '%h\n' -quit)
-          test -n "$bindir"
-          "$bindir/clang" --version | grep '23\.1\.7'
-          echo "$bindir" >> "$GITHUB_PATH"
 
       - name: Build and hash selector and BootShim
         run: |
