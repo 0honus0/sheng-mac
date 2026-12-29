@@ -1,5 +1,7 @@
 # sheng macOS updates
 
+[变更记录](CHANGELOG.md)
+
 This branch maintains the Xiaomi Pad 6S Pro 12 GB macOS 27.3 update workflow.
 It targets the existing 16 KiB installation and its original Data identity.
 
