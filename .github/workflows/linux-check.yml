@@ -1,8 +1,6 @@
 name: Check sheng macOS on Linux
 
 on:
-  push:
-    branches: [lab/linux-kernel-20261229]
   workflow_dispatch:
     inputs:
       version:
