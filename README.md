@@ -4,13 +4,15 @@ This branch maintains the Xiaomi Pad 6S Pro 12 GB macOS 27.3 update workflow.
 It targets the existing 16 KiB installation and its original Data identity.
 
 [Run Build sheng macOS](https://github.com/0honus0/sheng-mac/actions/workflows/multiboot.yml)
-on `main`. Every run checks out the current [UniXNU-sheng main](https://github.com/UniXNU/UniXNU-sheng/tree/main)
-and resolves its matching companion revisions. If a patch fails, adapt it to
-current upstream and rerun. There is no fallback to an earlier revision.
+on `main`. Leave `version` empty to follow the latest [UniXNU-sheng main](https://github.com/UniXNU/UniXNU-sheng/tree/main).
+To defer an upstream update or reproduce a build, explicitly enter a trusted
+branch, tag or full commit. Each run uses the companion revisions from the
+selected source. Patch conflicts stop the build for review. There is no
+automatic fallback to an earlier revision.
 
 Keep `check_only` enabled to test source preparation, companion pins, multiboot
 patches and seed recovery on Linux. Review the resolved commits in the run
-summary. Clear `check_only` to build. Each run resolves main independently.
+summary. Clear `check_only` to build. Each run resolves the requested ref independently.
 The default build host is `macos-26`. Encrypted ESP and UEFI artifacts expire
 after one day. Enable `build_root_storage` only when a root image is needed.
 
