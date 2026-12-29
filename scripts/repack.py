@@ -44,6 +44,11 @@ for script, opts in [('patch-xnu-entry-probe.py', ['--panic-screen', '--no-reset
                             env=env, capture_output=True)
     if result.returncode:
         errors = result.stderr.decode(errors='replace').splitlines()
+        if script == 'patch-xnu-entry-probe.py' and errors:
+            # This stage receives no credentials or boot arguments. Limit the error to
+            # the upstream diagnostic and scrub numbers, addresses and identifiers.
+            clean = re.sub(r'[A-Fa-f0-9-]{8,}|[0-9]{4,}', '?', errors[-1])
+            print('Entry probe diagnostic:', clean[:200])
         reason = errors[-1].split(':')[0] if errors else 'unknown'
         raise SystemExit(script + ' failed: ' + (reason if reason.isidentifier() else 'review required'))
 if json.loads(seal.read_text())['kernel_sha256'] != hashlib.sha256(kernel.read_bytes()).hexdigest():

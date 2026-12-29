@@ -105,6 +105,8 @@ jobs:
           git -C UniXNU submodule update --init drivers/Adreno740
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends clang llvm lld
+          llvm-nm --version | head -2
+          clang --version | head -2
           seven=$(command -v 7zz || command -v 7z)
           "$seven" x -p"$ARTIFACT_PASSWORD" -ocontrol esp-bundle.7z >/dev/null 2>&1
           mkdir offline
