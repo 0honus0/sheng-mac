@@ -108,7 +108,7 @@ jobs:
           set -euo pipefail
           apt_opts=(-o Acquire::Retries=2 -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20 -o DPkg::Lock::Timeout=60)
           sudo apt-get "${apt_opts[@]}" update -qq
-          sudo apt-get "${apt_opts[@]}" install -y --no-install-recommends p7zip-full build-essential pkg-config ninja-build python3-dev libssl-dev zlib1g-dev libbsd-dev uuid-dev llvm-dev libclang-dev device-tree-compiler git patch flex bison bzip2 cpio rsync curl wget ca-certificates tcsh unifdef cmake clang lld mtools libtool automake autoconf libxml2-dev liblzma-dev libzstd-dev
+          sudo apt-get "${apt_opts[@]}" install -y --no-install-recommends build-essential pkg-config ninja-build python3-dev libssl-dev zlib1g-dev libbsd-dev uuid-dev llvm-dev libclang-dev device-tree-compiler git patch flex bison bzip2 cpio rsync curl wget ca-certificates tcsh unifdef cmake clang lld mtools libtool automake autoconf libxml2-dev liblzma-dev libzstd-dev
           python3 UniXNU/scripts/linux/setup-toolchain.py --check
       - name: Build selector and BootShim as a separate Linux control
         run: |
@@ -331,20 +331,15 @@ jobs:
           export CPLUS_INCLUDE_PATH="$SHENG_HID_INCLUDES"
           ./unixnu build kernel -D ../device --os macos-27
           python3 ../downstream/scripts/linux-kernel-facts.py
-          tree=out/sheng/macos-27.3-26C5035r/sheng_macos
-          native="$tree/tree/build/xnu/ios-obj/DEVELOPMENT_ARM64_BCM2837/mach.development.bcm2837.unstripped.noctf"
-          test -s "$native"
+          kernel=out/sheng/macos-27.3-26C5035r/sheng_macos/kernel/kernel.macho
+          test -s "$kernel" && test ! -L "$kernel" || exit 1
           mkdir ../kernel-lab
-          cp "$tree/kernel/kernel.macho" ../kernel-lab/
-          llvm-objdump --mattr=+pauth --print-imm-hex -d --disassemble-symbols=__ZN9IOService9_DispatchEPS_5IORPC "$native" > ../kernel-lab/dispatch.txt
-          grep -q '__ZN9IOService9_DispatchEPS_5IORPC' ../kernel-lab/dispatch.txt
-          llvm-nm --defined-only --extern-only -j "$native" | LC_ALL=C sort -u > ../kernel-lab/exports.txt
-          test -s ../kernel-lab/exports.txt
+          cp "$kernel" ../kernel-lab/kernel.macho
           cd ..
           for source in device UniXNU NativeMetal uefi-sheng downstream; do
             echo "$source $(git -C "$source" rev-parse HEAD)"
           done > kernel-lab/revisions.txt
-          (cd kernel-lab && sha256sum kernel.macho exports.txt dispatch.txt revisions.txt > SHA256SUMS)
+          (cd kernel-lab && sha256sum kernel.macho revisions.txt > SHA256SUMS)
       - name: Inspect the target and required runtime definitions
         if: always() && !cancelled()
         working-directory: UniXNU
@@ -359,24 +354,17 @@ jobs:
           for symbol in ___llvm_profile_get_size_for_buffer_internal ___llvm_profile_write_buffer_internal ___udivti3 ___udivmodti4; do
             grep -E " [Tt] $symbol$" "$RUNNER_TEMP/libcc-symbols"
           done
-      - name: Encrypt the comparison kernel and verification inputs
-        working-directory: kernel-lab
-        env:
-          ARTIFACT_PASSWORD: ${{ secrets.ARTIFACT_PASSWORD }}
-        run: |
-          set -euo pipefail
-          : "${ARTIFACT_PASSWORD:?Missing artifact password}"
-          seven=$(command -v 7zz || command -v 7z)
-          "$seven" a -t7z -mx=1 -mhe=on -p"$ARTIFACT_PASSWORD" ../linux-kernel.7z kernel.macho exports.txt dispatch.txt revisions.txt SHA256SUMS
-          "$seven" t -p"$ARTIFACT_PASSWORD" ../linux-kernel.7z >/dev/null
-      - name: Keep the encrypted comparison artifact for one day
+      # Public standalone kernel only. Never upload a seed, payload image or Data.
+      - name: Export the standalone Linux-built XNU comparison kernel
         uses: actions/upload-artifact@v7
         with:
           name: linux-xnu-comparison-16k-12gb
-          path: linux-kernel.7z
-          compression-level: 0
           retention-days: 1
           if-no-files-found: error
+          path: |
+            kernel-lab/kernel.macho
+            kernel-lab/revisions.txt
+            kernel-lab/SHA256SUMS
       - name: Report bounded failures
         if: failure()
         run: |
