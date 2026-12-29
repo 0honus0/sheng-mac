@@ -4,6 +4,7 @@
 
 | 时间（北京时间） | 变更项 | 提交 |
 | --- | --- | --- |
+| 2026-12-29 22:59 | Linux 配对编译在构建存储驱动前恢复原安装的 OS、SystemOS、App 根卷策略，将同批生成的 `kernel.macho.vroot` 与内核成对交付。 | [`025fe44`](https://github.com/0honus0/sheng-mac/commit/025fe4412c7e291cfa4625f3ab5ac09426599f86) |
 | 2026-12-29 21:58 | 让 Clang 在编译 arm64e 内核与扩展时区分内核 ABI，汇编器同步处理。按 Darwin 的编译选项隐藏两个除法辅助符号。 | [`8dab5cc`](https://github.com/0honus0/sheng-mac/commit/8dab5ccafa0f6844b350a63ecd939019fafdff60) |
 | 2026-12-29 19:03 | 为 Linux 编译的测试内核复用原安装种子的 Data 卷标识，供现有安装试用。 | [`e24c881`](https://github.com/0honus0/sheng-mac/commit/e24c881255d021f670f70e8c7614877cfb9d486d) |
 | 2026-12-29 18:20 | 让 Linux 版 IIG 使用 XNU 的 OSMemberFunctionCast 生成驱动成员函数调用，修正 IOService 调用签名。 | [`5fba2e7`](https://github.com/0honus0/sheng-mac/commit/5fba2e7342a56b1e83e01cdc719ce201503a46d4) |
