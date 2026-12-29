@@ -1,0 +1,106 @@
+name: Linux sheng kernel compatibility lab
+on:
+  push:
+    branches: [lab/linux-kernel-20261229]
+permissions:
+  contents: read
+
+jobs:
+  kernel:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 345
+    env:
+      UNIXNU_TOOLCHAIN: /opt/unixnu-linux
+      UNIXNU_PAGE_SIZE: '16384'
+      UNIXNU_GPU_BACKEND: native
+      UNIXNU_FIRMWARE_DEFINES: ENABLE_SECUREBOOT=0,SHENG_BOOT_GUARD=1
+      SHENG_RAM_GB: '12'
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          path: downstream
+          persist-credentials: false
+      - uses: actions/checkout@v6
+        with:
+          path: device
+          repository: UniXNU/UniXNU-sheng
+          ref: main
+          submodules: recursive
+          persist-credentials: false
+      - name: Match the current device source and companion revisions
+        id: refs
+        run: |
+          python3 downstream/scripts/prepare.py
+          python3 -m unittest discover -s downstream/tests
+      - uses: actions/checkout@v6
+        with:
+          path: UniXNU
+          repository: UniXNU/UniXNU
+          ref: ${{ steps.refs.outputs.unixnu_ref }}
+          submodules: recursive
+          persist-credentials: false
+      - uses: actions/checkout@v6
+        with:
+          path: NativeMetal
+          repository: UniXNU/NativeMetal
+          ref: ${{ steps.refs.outputs.nativemetal_ref }}
+          persist-credentials: false
+      - uses: actions/checkout@v6
+        with:
+          path: uefi-sheng
+          repository: UniXNU/uefi-sheng
+          ref: ${{ steps.refs.outputs.uefi_ref }}
+          persist-credentials: false
+      - name: Stage matching multiboot patches and check configuration
+        run: |
+          for name in downstream device UniXNU NativeMetal uefi-sheng UniXNU/drivers/AppleKeyStoreState; do
+            echo "$name $(git -C "$name" rev-parse HEAD)" | tee -a "$GITHUB_STEP_SUMMARY"
+          done
+          echo "NATIVE_METAL_DIR=$PWD/NativeMetal" >> "$GITHUB_ENV"
+          echo "UNIXNU_NATIVEMETAL_DIR=$PWD/NativeMetal" >> "$GITHUB_ENV"
+          python3 device/scripts/patch-uefi-multiboot.py --unixnu UniXNU --uefi uefi-sheng --device device --macos-part macos
+          (cd device && python3 scripts/check-boot-watchdog-policy.py)
+          cd UniXNU
+          ./unixnu defconfig sheng_macos_defconfig -D ../device --os macos-27
+          df -h .
+          nproc
+      - name: Build selector and BootShim as a separate Linux control
+        run: |
+          clang --target=aarch64-none-elf -std=c11 -O2 -ffreestanding -fno-builtin -fno-stack-protector -fno-unwind-tables -fno-asynchronous-unwind-tables -fno-pic -fno-pie -fno-jump-tables -mgeneral-regs-only -mstrict-align -mcmodel=tiny -mbranch-protection=none -fno-zero-initialized-in-bss -Wall -Wextra -Werror -c device/firmware/selector/selector.c -o selector.o
+          ld.lld -nostdlib -static --image-base=0x0 -Ttext=0x0 -e 0x0 -o selector.elf selector.o
+          llvm-objcopy -O binary -j .text selector.elf selector.bin
+          clang --target=aarch64-linux-gnu -c uefi-sheng/BootShim/BootShim.S -o BootShim.elf -DREQUIRES_KERNEL_HEADER=1 -DFD_BASE=0xA7100000 -DFD_SIZE=0x300000
+          llvm-objcopy -O binary BootShim.elf BootShim.bin
+          wc -c selector.bin BootShim.bin | tee -a "$GITHUB_STEP_SUMMARY"
+          sha256sum selector.bin BootShim.bin | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Set up the official Linux host dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends build-essential pkg-config ninja-build python3-dev libssl-dev zlib1g-dev libbsd-dev uuid-dev llvm-dev libclang-dev device-tree-compiler git patch flex bison bzip2 cpio rsync curl wget ca-certificates tcsh unifdef cmake clang lld mtools libtool automake autoconf libxml2-dev liblzma-dev libzstd-dev
+          python3 UniXNU/scripts/linux/setup-toolchain.py --check
+      - name: Probe unmodified Linux build before installing the cross toolchain
+        working-directory: UniXNU
+        run: |
+          rc=0
+          ./unixnu build kernel -D ../device --os macos-27 > "$RUNNER_TEMP/before.log" 2>&1 || rc=$?
+          echo "Unmodified kernel command return code $rc" >> "$GITHUB_STEP_SUMMARY"
+          tail -n 16 "$RUNNER_TEMP/before.log" | cut -c1-230
+      - name: Build upstream XNU tools from source
+        run: |
+          set -o pipefail
+          # Only change compiler optimization of the Linux-hosted clang executable.
+          # Keep target flags, host LLVM revision, and XNU builtins from UniXNU.
+          sed -i "s/'-DCMAKE_BUILD_TYPE=Release', '-DLLVM_ENABLE_ASSERTIONS=ON'/'-DCMAKE_BUILD_TYPE=Release', '-DCMAKE_CXX_FLAGS_RELEASE=-O1 -DNDEBUG', '-DLLVM_USE_LINKER=lld', '-DLLVM_ENABLE_ASSERTIONS=ON'/" UniXNU/scripts/linux/setup-toolchain.py
+          sudo env NINJA_STATUS="[%f/%t %e] " python3 UniXNU/scripts/linux/setup-toolchain.py "$UNIXNU_TOOLCHAIN" --jobs "$(nproc)" 2>&1 | tee "$RUNNER_TEMP/toolchain.log" | awk '/^\+ |[Ee]rror:|FAILED|^\[[0-9]+00\//{print;fflush()}' || { tail -n 32 "$RUNNER_TEMP/toolchain.log" | cut -c1-240; exit 1; }
+          echo "Linux cross-toolchain installed" >> "$GITHUB_STEP_SUMMARY"
+          df -h .
+      - name: Build XNU for macOS 27.3 and 16K sheng
+        working-directory: UniXNU
+        run: |
+          ./unixnu build kernel -D ../device --os macos-27
+          python3 ../downstream/scripts/linux-kernel-facts.py
+      - name: Report bounded failures
+        if: failure()
+        run: |
+          df -h .
+          find UniXNU/out -name '*.log' -type f -exec grep -hE '(^| )error:|fatal error:|No such file or directory|not found|undefined reference' {} + 2>/dev/null | cut -c 1-170 | tail -20 || true
