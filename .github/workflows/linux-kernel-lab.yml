@@ -221,6 +221,42 @@ jobs:
           cc="$UNIXNU_TOOLCHAIN/llvm/bin/clang"
           "$cc" -target arm64e-apple-ios27.0 -mkernel -fptrauth-function-pointer-type-discrimination -dM -E -x c /dev/null > "$RUNNER_TEMP/arm64e-macros"
           grep -E '^#define (__ARM_ARCH_8_2__|__ARM_FEATURE_ATOMICS|__arm64e__|__ARM_ARCH) ' "$RUNNER_TEMP/arm64e-macros"
+      - name: Check the Mach-O operations required by ShengUfs
+        run: |
+          set -euo pipefail
+          # The successful uke job 161901494737 used Ubuntu 26.04 and LLVM 21.
+          # Keep our validated XNU clang. Only supply a compatible llvm-objcopy.
+          work="$RUNNER_TEMP/sheng-objcopy"
+          mkdir -p "$work/bin"
+          cd "$work"
+          cat > probe.s <<'ASM'
+          .text
+          .p2align 2
+          _sheng_probe:
+            ret
+          .section __DATA,__mod_init_func,mod_init_funcs
+          .quad _sheng_probe
+          ASM
+          "$UNIXNU_TOOLCHAIN/llvm/bin/clang" -target arm64e-apple-ios27.0 -c probe.s -o probe.o
+          probe() {
+            "$1" --remove-section=__DATA,__mod_init_func --globalize-symbol=_sheng_probe probe.o late.o &&
+            llvm-nm --extern-only late.o | grep -E ' T _sheng_probe$' &&
+            llvm-objdump --section-headers late.o > sections.txt &&
+            ! grep -q __mod_init_func sections.txt
+          }
+          llvm-objcopy --version
+          if ! probe "$(command -v llvm-objcopy)"; then
+            curl -fsSL --retry 3 https://apt.llvm.org/llvm-snapshot.gpg.key -o llvm.asc
+            test "$(gpg --batch --show-keys --with-colons llvm.asc | awk -F: '$1=="fpr" {print $10; exit}')" = 6084F3CF814B57C1CF12EFD515CF4D18AF4F7421
+            sudo install -m 644 llvm.asc /usr/share/keyrings/sheng-llvm.asc
+            echo 'deb [signed-by=/usr/share/keyrings/sheng-llvm.asc] https://apt.llvm.org/noble/ llvm-toolchain-noble-21 main' | sudo tee /etc/apt/sources.list.d/sheng-llvm.list
+            sudo apt-get update -qq
+            sudo apt-get install -y -qq --no-install-recommends llvm-21
+            ln -s /usr/lib/llvm-21/bin/llvm-objcopy "$work/bin/llvm-objcopy"
+            "$work/bin/llvm-objcopy" --version
+            probe "$work/bin/llvm-objcopy"
+            echo "$work/bin" >> "$GITHUB_PATH"
+          fi
       - name: Build XNU for macOS 27.3 and 16K sheng
         if: contains(github.event.head_commit.message, '[full]')
         working-directory: UniXNU
