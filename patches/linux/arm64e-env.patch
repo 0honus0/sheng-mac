@@ -1,4 +1,5 @@
 # Source: https://github.com/UniXNU/UniXNU/pull/460 by Chengdong-Yu (8ab55f1ae1581a51aece451c93f03a63fd152c31)
+# Match Apple's arm64e kernel Block descriptors, as in TongHuaQWQ/xnu-linux-toolchain/toolchain/target-clang.
 --- a/scripts/unixnu/kernel.py
 +++ b/scripts/unixnu/kernel.py
 @@ -96,16 +96,21 @@ def toolchain_path(path=None):
@@ -22,7 +23,7 @@
 +    arch, version = env.get('UNIXNU_XNU_ARCH', 'arm64'), env.get('UNIXNU_IOS_VERSION', '17.0')
 +    extra_flags = '-mllvm -disable-atexit-based-global-dtor-lowering'
 +    if arch == 'arm64e':
-+        extra_flags = '-fptrauth-function-pointer-type-discrimination ' + extra_flags
++        extra_flags = '-fptrauth-function-pointer-type-discrimination -Xclang -fptrauth-block-descriptor-pointers ' + extra_flags
 +    toolchain = Path(env.get('UNIXNU_TOOLCHAIN', '/opt/unixnu-linux'))
      clt, xctoolchain = toolchain / 'CommandLineTools/usr', toolchain / 'XcodeDefault.xctoolchain/usr'
      for path in (toolchain / 'llvm/bin/clang', clt / 'bin/ld', clt / 'bin/xnu-host-cc', clt / 'libexec/migcom',
