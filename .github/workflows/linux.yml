@@ -1,0 +1,176 @@
+name: Build sheng XNU on Linux
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "UniXNU-sheng ref (empty follows main)"
+        type: string
+      macos_run:
+        description: "Matching macos.yml run ID for ESP packaging (empty builds the kernel only)"
+        type: string
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  kernel:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 345
+    env:
+      UNIXNU_TOOLCHAIN: /opt/unixnu-linux
+      UNIXNU_PAGE_SIZE: '16384'
+      UNIXNU_GPU_BACKEND: native
+      UNIXNU_FIRMWARE_DEFINES: ENABLE_SECUREBOOT=0,SHENG_BOOT_GUARD=1
+      SHENG_RAM_GB: '12'
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          path: downstream
+          persist-credentials: false
+      - uses: actions/checkout@v6
+        with:
+          path: device
+          repository: UniXNU/UniXNU-sheng
+          ref: ${{ inputs.version || 'main' }}
+          submodules: recursive
+          persist-credentials: false
+      - name: Match the current device source and companion revisions
+        id: refs
+        run: |
+          python3 downstream/scripts/prepare.py
+      - uses: actions/checkout@v6
+        with:
+          path: UniXNU
+          repository: UniXNU/UniXNU
+          ref: ${{ steps.refs.outputs.unixnu_ref }}
+          submodules: recursive
+          persist-credentials: false
+      - uses: actions/checkout@v6
+        with:
+          path: NativeMetal
+          repository: UniXNU/NativeMetal
+          ref: ${{ steps.refs.outputs.nativemetal_ref }}
+          persist-credentials: false
+      - uses: actions/checkout@v6
+        with:
+          path: uefi-sheng
+          repository: UniXNU/uefi-sheng
+          ref: ${{ steps.refs.outputs.uefi_ref }}
+          persist-credentials: false
+      - name: Prepare XNU, compiler runtime and IIG
+        working-directory: UniXNU
+        run: bash ../downstream/scripts/linux/patch-xnu.sh
+      - name: Restore the installation Data identity and signed root policies
+        env:
+          ARTIFACT_PASSWORD: ${{ secrets.ARTIFACT_PASSWORD }}
+        run: python3 downstream/scripts/bind-installation.py
+      - name: Use the production macOS storage policy and configure XNU
+        run: |
+          for name in downstream device UniXNU NativeMetal uefi-sheng UniXNU/drivers/AppleKeyStoreState; do
+            echo "$name $(git -C "$name" rev-parse HEAD)" | tee -a "$GITHUB_STEP_SUMMARY"
+          done
+          echo "NATIVE_METAL_DIR=$PWD/NativeMetal" >> "$GITHUB_ENV"
+          echo "UNIXNU_NATIVEMETAL_DIR=$PWD/NativeMetal" >> "$GITHUB_ENV"
+          python3 downstream/overlay/scripts/storage.py --uefi uefi-sheng --device device --macos-part macos
+
+          cd UniXNU
+          ./unixnu defconfig sheng_macos_defconfig -D ../device --os macos-27
+      - name: Set up the official Linux host dependencies
+        timeout-minutes: 6
+        run: |
+          set -euo pipefail
+          apt_opts=(-o Acquire::Retries=2 -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20 -o DPkg::Lock::Timeout=60)
+          sudo apt-get "${apt_opts[@]}" update -qq
+          sudo apt-get "${apt_opts[@]}" install -y --no-install-recommends build-essential pkg-config ninja-build python3-dev python3-venv libssl-dev zlib1g-dev libbsd-dev uuid-dev llvm-dev libclang-dev device-tree-compiler git patch flex bison bzip2 cpio rsync curl wget ca-certificates tcsh unifdef cmake clang lld mtools libtool automake autoconf libxml2-dev liblzma-dev libzstd-dev
+      - name: Apply compiler patches and compute the LLVM cache key
+        working-directory: UniXNU/scripts/linux
+        id: compiler
+        run: bash ../../../downstream/scripts/linux/compiler.sh
+      - name: Restore only the matching cross-compiler
+        id: cache
+        uses: actions/cache/restore@v5
+        with:
+          key: ${{ steps.compiler.outputs.key }}
+          path: /opt/unixnu-linux/llvm
+      - name: Build XNU tools and install Linux host wrappers
+        run: |
+          set -o pipefail
+          sudo env NINJA_STATUS="[%f/%t %e] " python3 UniXNU/scripts/linux/setup-toolchain.py "$UNIXNU_TOOLCHAIN" --jobs "$(nproc)" 2>&1 | tee "$RUNNER_TEMP/toolchain.log" | awk '/^\+ |[Ee]rror:|FAILED|^\[[0-9]+00\//{print;fflush()}' || { tail -n 32 "$RUNNER_TEMP/toolchain.log" | cut -c1-240; exit 1; }
+      - name: Save Clang before the full XNU build
+        if: steps.cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v5
+        with:
+          key: ${{ steps.compiler.outputs.key }}
+          path: /opt/unixnu-linux/llvm
+      - name: Install Mach-O host tools
+        run: bash downstream/scripts/linux/host-tools.sh
+      - name: Prepare device sources and verify firmware as in upstream package.sh
+        run: |
+          set -euo pipefail
+          fetch=device/drivers/Ath12kWifi/tools/fetch-sources.py
+          if [[ -f "$fetch" && ! -d device/drivers/Ath12kWifi/deps/linux ]]; then
+            python3 "$fetch"
+          fi
+          python3 device/scripts/extract-files.py --device "$PWD/device"
+          python3 device/scripts/extract-files.py --device "$PWD/device" --check
+          bash downstream/scripts/linux/ath12k.sh
+      - name: Generate Linux HID headers from the selected IOHIDFamily
+        run: python3 downstream/scripts/linux-hid-headers.py
+      - name: Build the installation-bound kernel and root policy
+        working-directory: UniXNU
+        run: |
+          set -euo pipefail
+          export CPLUS_INCLUDE_PATH="$SHENG_HID_INCLUDES"
+          ./unixnu build kernel -D ../device --os macos-27 >"$RUNNER_TEMP/kernel.log" 2>&1 || {
+            echo 'Kernel build failed. Private build output withheld.'
+            exit 1
+          }
+          python3 ../downstream/scripts/paired_root.py out/sheng/macos-27.3-26C5035r/sheng_macos
+      - name: Record the source revisions
+        run: |
+          for source in device UniXNU NativeMetal uefi-sheng downstream; do
+            echo "$source $(git -C "$source" rev-parse HEAD)"
+          done > linux-xnu/revisions.txt
+      - name: Download matching macOS runtime
+        if: inputs.macos_run != ''
+        uses: actions/download-artifact@v6
+        with:
+          name: esp-bundle-macos-16k-12gb
+          github-token: ${{ github.token }}
+          run-id: ${{ inputs.macos_run }}
+      - name: Assemble the Linux ESP with the existing macOS runtime
+        if: inputs.macos_run != ''
+        env:
+          ARTIFACT_PASSWORD: ${{ secrets.ARTIFACT_PASSWORD }}
+          GH_TOKEN: ${{ github.token }}
+          MACOS_RUN: ${{ inputs.macos_run }}
+        run: |
+          set -euo pipefail
+          [[ "$MACOS_RUN" =~ ^[0-9]+$ ]]
+          [[ $(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$MACOS_RUN" --jq '.path+":"+ .conclusion+":"+ .head_branch') == '.github/workflows/macos.yml:success:main' ]]
+          gh run view "$MACOS_RUN" -R "$GITHUB_REPOSITORY" --log > "$RUNNER_TEMP/macos.log"
+          while read -r name revision; do
+            [[ "$name" == downstream ]] && continue
+            grep -Fq "$revision" "$RUNNER_TEMP/macos.log" || { echo "Different revision for $name"; exit 1; }
+          done < linux-xnu/revisions.txt
+          seven=$(command -v 7zz || command -v 7z)
+          "$seven" x -p"$ARTIFACT_PASSWORD" -oesp-linux esp-bundle.7z >/dev/null 2>&1
+          unset ARTIFACT_PASSWORD GH_TOKEN
+          export PATH="$SHENG_HOST_LLVM:$PATH"
+          python3 downstream/scripts/repack.py
+          cp linux-xnu/revisions.txt esp-linux/
+      - name: Encrypt installation files
+        env:
+          ARTIFACT_PASSWORD: ${{ secrets.ARTIFACT_PASSWORD }}
+          BUNDLE: ${{ inputs.macos_run && 'esp-linux' || 'linux-xnu' }}
+        run: |
+          set -eu
+          seven=$(command -v 7zz || command -v 7z)
+          (cd "$BUNDLE" && "$seven" a -mhe=on -mx=1 -p"$ARTIFACT_PASSWORD" ../sheng-linux.7z . >/dev/null)
+          "$seven" t -p"$ARTIFACT_PASSWORD" sheng-linux.7z >/dev/null
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ${{ inputs.macos_run && 'esp-linux' || 'linux-xnu' }}-16k-12gb
+          retention-days: 1
+          if-no-files-found: error
+          path: sheng-linux.7z

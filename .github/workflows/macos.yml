@@ -139,8 +139,8 @@ jobs:
           src = path.read_text()
           path.write_text(src.replace('/Users/unixnu/', '/Users/' + os.environ['UNIXNU_LAB_USER'] + '/'))
           PY
-          python3 downstream/overlay/scripts/patch-uefi-multiboot.py \
-            --storage-only --uefi uefi-sheng --device device \
+          python3 downstream/overlay/scripts/storage.py \
+            --uefi uefi-sheng --device device \
             --macos-part "${{ inputs.macos_part_label }}"
 
       - name: Restore and validate the fixed release seed
