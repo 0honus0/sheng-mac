@@ -496,13 +496,23 @@ def patch_sheng_ufs(device: Path, part_label: str) -> None:
 
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__)
-    ap.add_argument("--unixnu", type=Path, required=True)
+    ap.add_argument("--unixnu", type=Path)
+    ap.add_argument("--storage-only", action="store_true", help="Use upstream UniXNULib with a dedicated macOS partition")
     ap.add_argument("--uefi", type=Path, required=True)
     ap.add_argument("--device", type=Path, default=DEVICE_ROOT)
     ap.add_argument("--macos-part", default="unixnu", help="GPT partition label for macOS (default: unixnu)")
     ap.add_argument("--linux-diagnostics", action="store_true", help="Show Linux boot stage and SecureBoot state on failure")
     ap.add_argument("--linux-watchdog-handoff", action="store_true", help="Release the inherited timer on Linux entry")
     args = ap.parse_args(argv)
+    if args.storage_only:
+        if args.linux_diagnostics or args.linux_watchdog_handoff or args.macos_part != "macos":
+            ap.error("macOS storage mode requires the macos partition and no Linux options")
+        patch_uefi_sheng(args.uefi)
+        patch_sheng_ufs(args.device, args.macos_part)
+        print("Applied macOS storage support without changing UniXNULib")
+        return 0
+    if not args.unixnu:
+        ap.error("--unixnu is required for the legacy selector")
     patch_uefi_sheng(args.uefi)
     patch_unixnu_lib(args.unixnu)
     if args.linux_diagnostics:
