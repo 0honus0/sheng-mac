@@ -3,12 +3,8 @@ name: Build sheng macOS
 on:
   workflow_dispatch:
     inputs:
-      version:
-        description: "UniXNU/UniXNU-sheng branch, tag or full commit (empty follows main)"
-        type: string
-        required: false
       check_only:
-        description: "Check pinned sources, patches and seed recovery without building"
+        description: "Check upstream main, patches and seed recovery without building"
         type: boolean
         default: true
       runner:
@@ -82,7 +78,7 @@ jobs:
       - uses: actions/checkout@v6
         with:
           repository: UniXNU/UniXNU-sheng
-          ref: ${{ inputs.version || 'main' }}
+          ref: main
           path: device
           submodules: recursive
           persist-credentials: false
