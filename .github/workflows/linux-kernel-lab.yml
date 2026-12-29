@@ -257,6 +257,28 @@ jobs:
             probe "$work/bin/llvm-objcopy"
             echo "$work/bin" >> "$GITHUB_PATH"
           fi
+      - name: Expose the tested LLVM prefix to macOS-oriented build scripts
+        run: |
+          set -euo pipefail
+          # Same host convention as TongHuaQWQ/xnu-linux-toolchain/toolchain/brew.
+          # Only answer the lookup used by Adreno740 and ShengHidInput.
+          bin="$RUNNER_TEMP/sheng-objcopy/bin"
+          cat > "$bin/brew" <<'SH'
+          #!/usr/bin/env bash
+          set -eu
+          if [[ $# == 2 && $1 == --prefix && $2 == llvm ]]; then
+            dirname "$(dirname "$(readlink -f "$(command -v llvm-objcopy)")")"
+          else
+            echo "Unexpected brew lookup in Linux kernel build" >&2
+            exit 1
+          fi
+          SH
+          chmod +x "$bin/brew"
+          export PATH="$bin:$PATH"
+          echo "$bin" >> "$GITHUB_PATH"
+          prefix=$(brew --prefix llvm)
+          test "$prefix/bin/llvm-objcopy" -ef "$(command -v llvm-objcopy)"
+          "$prefix/bin/llvm-objcopy" --version
       - name: Build XNU for macOS 27.3 and 16K sheng
         if: contains(github.event.head_commit.message, '[full]')
         working-directory: UniXNU
