@@ -19,7 +19,7 @@ It targets the existing 16 KiB installation and its original Data identity.
 | 安装身份与系统版本 | 沿用现有加密种子和 Data。源码更新不自动升级已安装的系统 |
 
 [Linux 快检](https://github.com/0honus0/sheng-mac/actions/workflows/linux-check.yml) 使用 Ubuntu 自带的工具链，
-检查补丁、内核构建输入和启动策略，编译选择器与 BootShim，记录工具链版本和文件摘要。
+检查存储适配、内核构建输入和启动策略，调用 UniXNU 的编译函数验证 BootShim。
 这一步不需要安装种子，也不生成完整 XNU、UEFI 或可刷镜像。不同 LLVM 版本可能产生不同字节。
 正式构建使用下方 macOS 工作流。请单独保存原始安装凭据，勿为当前设备重新生成种子。
 
@@ -30,11 +30,30 @@ branch, tag or full commit. Each run uses the companion revisions from the
 selected source. Patch conflicts stop the build for review. There is no
 automatic fallback to an earlier revision.
 
-Keep `check_only` enabled to test source preparation, companion pins, multiboot
+Keep `check_only` enabled to test source preparation, companion pins, storage
 patches and seed recovery on Linux. Review the resolved commits in the run
 summary. Clear `check_only` to build. Each run resolves the requested ref independently.
 The default build host is `macos-26`. Encrypted ESP and UEFI artifacts expire
 after one day. Enable `build_root_storage` only when a root image is needed.
+
+## 从 kShimC 进入 macOS
+
+第一层三系统菜单由 sheng-boot 维护。第二层使用 [uefi-sheng 的 BootShim](https://github.com/UniXNU/uefi-sheng/blob/sheng/BootShim/BootShim.S)
+和 UEFI 固件。构建从 `multiboot-uefi` 包导出 `uefi-payload.bin`，供 kShimC 的 MacOS 项加载。
+固件保留共享 ESP 读取适配，macOS 存储驱动使用单独的 `macos` 分区。无需旧选择器或 Debian 的未签名 EFI 启动设置。
+
+第二层由 [设备配置](https://github.com/UniXNU/UniXNU-sheng/blob/main/board.toml) 和
+[UniXNU 菜单生成器](https://github.com/UniXNU/UniXNU/blob/main/scripts/unixnu/payload.py)
+决定。当前 macOS 27.3 默认 1 秒进入 `Boot`，本仓库不覆盖倒计时或重排入口。
+
+| 入口 | 用途 |
+| --- | --- |
+| Boot | 正常启动已有 macOS |
+| Initialize macOS Data and boot | **确认会擦除 macOS Data**，仅供明确要初始化时使用 |
+| Restart | 重启 |
+| Power off | 关机 |
+
+日常更新选择 Boot。已经使用旧版六项配置的平板，在部署新 ESP 配置之前会继续显示旧菜单。
 
 ## 账户、自动登录和 SSH
 
@@ -71,9 +90,8 @@ Run `bash scripts/widget-recovery.sh remove` after the upstream fix.
 
 ## Maintenance
 
-- `scripts/prepare.py` applies the account patch and stages `overlay/` in a
-  fresh device checkout. The overlay holds the selector, UFS driver and
-  multiboot tools. Keep their upstream notices intact.
+- `scripts/prepare.py` applies the account patch. The storage-only step uses
+  the UFS driver in `overlay/`. The legacy selector is excluded from both builds.
 - The selected device's `configs/companion-pins.toml` selects UniXNU,
   NativeMetal and uefi-sheng. UniXNU pins AppleKeyStoreState as a submodule.
   Review upstream changes before running a build with installation secrets.
@@ -85,4 +103,4 @@ Run `bash scripts/widget-recovery.sh remove` after the upstream fix.
   `UNIXNU_LAB_PASSWORD` outside GitHub as well as in Actions secrets. The
   release is public. Keep passwords and decrypted files out of Git and logs.
 
-The workflow keeps the existing multiboot menu. Test new boot chains separately.
+Test a new UEFI payload with a temporary boot before using it permanently.
